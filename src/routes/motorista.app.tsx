@@ -21,6 +21,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { RIDE_CATEGORIES } from "@/lib/rideCategories";
+import { HmlDriverRegionalMap } from "@/components/hml/HmlDriverRegionalMap";
 import { MovviMap } from "@/components/MovviMap";
 import { DriverSideMenu } from "@/components/DriverSideMenu";
 import { ApoisDriverBottomNav } from "@/components/ApoisDriverBottomNav";
@@ -340,6 +341,7 @@ function MotoristaApp() {
     await supabase.auth.signOut();
     navigate({ to: "/" });
   }
+  const [regionalRecenter, setRegionalRecenter] = useState(0);
   const [position, setPosition] = useState<(LatLng & { heading?: number | null; speed?: number | null }) | null>(null);
   const [hmlConfirmedOnline, setHmlConfirmedOnline] = useState(false);
   const [hmlPresencePending, setHmlPresencePending] = useState(false);
@@ -1460,6 +1462,7 @@ function MotoristaApp() {
 
 
   function recenter() {
+    if (isHmlDispatch) { setRegionalRecenter(n => n + 1); return; }
     autoFollowRef.current = true;
     lastFollowAtRef.current = 0;
     const pos = positionRef.current;
@@ -1511,7 +1514,7 @@ function MotoristaApp() {
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-background text-foreground">
       {/* MAPA */}
       <div className="absolute inset-0">
-        <MovviMap center={stableMapCenter} zoom={stableMapZoom} height="100%"
+        {isHmlDispatch ? <HmlDriverRegionalMap position={position} recenterKey={regionalRecenter} /> : <MovviMap center={stableMapCenter} zoom={stableMapZoom} height="100%"
           themeOverride="dark"
           onLoad={(m) => {
             mapRef.current = m;
@@ -1560,7 +1563,7 @@ function MotoristaApp() {
               }} />
             </>
           )}
-        </MovviMap>
+        </MovviMap>}
       </div>
 
       {/* Top bar — glass flutuante premium (60px, radius 22, backdrop blur) */}
