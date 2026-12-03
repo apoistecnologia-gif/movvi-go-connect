@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Temporary Phase 8 bridge until generated Supabase types include canonical admin RPCs. */
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import { CheckCircle2, Clock, Inbox, RefreshCw, Search } from "lucide-react";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import { supabase } from "@/integrations/supabase/client";
@@ -85,6 +86,13 @@ function priorityVariant(priority: Priority): "danger" | "warning" | "muted" {
 }
 
 function AdminSupportPage() {
+  return <AdminLayout title="Central de Ocorrências" description="Acompanhe protocolos e solicitações de atendimento dos passageiros."><AdminSupportContent /></AdminLayout>;
+}
+
+function AdminSupportContent() {
+  const access=useContext(VerifiedAdminAccessContext);
+  const canRead=hasAdminPermission(access,"support.read");
+  const [selectedCase,setSelectedCase]=useState<string|null>(null);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [passengers, setPassengers] = useState<Passenger[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,6 +103,7 @@ function AdminSupportPage() {
   const requestRef = useRef(0);
 
   async function load() {
+    if(!canRead)return;
     const requestId = ++requestRef.current;
     setLoading(true);
     setLoadError(null);
@@ -159,6 +168,7 @@ function AdminSupportPage() {
   }
 
   useEffect(() => {
+    if(!canRead)return;
     void load();
     let refreshTimer: number | null = null;
     const scheduleRefresh = () => {
@@ -183,7 +193,7 @@ function AdminSupportPage() {
       document.removeEventListener("visibilitychange", onVisible);
       void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [canRead]);
 
   const passengerById = useMemo(
     () => new Map(passengers.map((passenger) => [passenger.id, passenger])),
@@ -229,32 +239,19 @@ function AdminSupportPage() {
     }
   }
 
+  if(!canRead)return <p role="alert">Acesso de leitura ao suporte não autorizado.</p>;
   const openCount = tickets.filter((ticket) => ["open", "in_progress"].includes(ticket.status)).length;
   const urgentCount = tickets.filter(
     (ticket) => ticket.priority === "urgent" && !["resolved", "closed"].includes(ticket.status),
   ).length;
 
   return (
-    <AdminLayout
-      title="Central de Ocorrências"
-      description="Acompanhe protocolos e solicitações de atendimento dos passageiros."
-      actions={
-        <DSButton
-          variant="outline"
-          size="sm"
-          onClick={() => void load()}
-          disabled={loading || Boolean(busyId)}
-          className="min-h-11 gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          aria-busy={loading}
-        >
-          <RefreshCw
-            className={`h-4 w-4 ${loading ? "animate-spin motion-reduce:animate-none" : ""}`}
-            aria-hidden="true"
-          />
-          {loading ? "Atualizando…" : "Atualizar"}
+    <>
+      <div className="mb-4 flex justify-end">
+        <DSButton variant="outline" size="sm" onClick={()=>void load()} disabled={loading||Boolean(busyId)} className="min-h-11 gap-2" aria-busy={loading}>
+          <RefreshCw className={`h-4 w-4 ${loading?"animate-spin":""}`} aria-hidden="true"/>{loading?"Atualizando…":"Atualizar"}
         </DSButton>
-      }
-    >
+      </div>
       <DSCard className="mb-4 border-primary/20 bg-primary/5">
         <DSCardContent className="p-4 text-sm leading-6 text-muted-foreground">
           Nesta área você acompanha os chamados dos passageiros. A abertura de chamados próprios pelos motoristas ainda não está disponível.
@@ -348,6 +345,8 @@ function AdminSupportPage() {
                     </p>
                   )}
 
+                  <DSButton variant="outline" className="min-h-11 w-full" onClick={()=>setSelectedCase(current=>current===ticket.id?null:ticket.id)} aria-expanded={selectedCase===ticket.id}>{selectedCase===ticket.id?"Fechar histórico":"Ver histórico e anexos"}</DSButton>
+                  {selectedCase===ticket.id&&<AdminCaseReadRoom key={ticket.id} ticketId={ticket.id}/>}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-sm">
                       <span className="font-medium text-muted-foreground">Status</span>
@@ -389,7 +388,7 @@ function AdminSupportPage() {
           })}
         </div>
       )}
-    </AdminLayout>
+    </>
   );
 }
 
@@ -405,4 +404,67 @@ function Metric({ icon: Icon, label, value }: { icon: typeof Inbox; label: strin
       </DSCardContent>
     </DSCard>
   );
+}
+
+type CaseEventRow={id:string;actor_role:string;kind:string;visible_to_parties:boolean;message:string;created_at:string};
+type CaseEvidenceRow={id:string;file_name:string;object_path:string;uploaded_at:string};
+function AdminCaseReadRoom({ticketId}:{ticketId:string}){
+  const access=useContext(VerifiedAdminAccessContext);
+  const allowed=hasAdminPermission(access,"support.read");
+  const [events,setEvents]=useState<CaseEventRow[]>([]);
+  const [files,setFiles]=useState<CaseEvidenceRow[]>([]);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState(false);
+  const [revision,setRevision]=useState(0);
+  const [links,setLinks]=useState<Record<string,string>>({});
+  const generation=useRef(0);
+  useEffect(()=>{
+    const request=++generation.current;
+    setLoading(true);setError(false);setEvents([]);setFiles([]);setLinks({});
+    if(!allowed)return;
+    void (async()=>{
+      try{
+        const assurance=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        if(assurance.error||assurance.data?.currentLevel!=="aal2")throw Error("mfa_required");
+        const db=supabase as any;
+        const scope=await db.rpc("apois_case_access",{_ticket_id:ticketId});
+        if(scope.error||scope.data!=="staff")throw Error("case_forbidden");
+        const [timeline,evidence]=await Promise.all([
+          db.from("apois_case_events").select("id,actor_role,kind,visible_to_parties,message,created_at").eq("ticket_id",ticketId).order("created_at",{ascending:true}).limit(200),
+          db.from("apois_case_evidence").select("id,file_name,object_path,uploaded_at").eq("ticket_id",ticketId).order("uploaded_at",{ascending:true}).limit(100)
+        ]);
+        if(timeline.error||evidence.error)throw Error("read_failed");
+        if(generation.current!==request)return;
+        setEvents(timeline.data??[]);setFiles(evidence.data??[]);
+      }catch{if(generation.current===request)setError(true);}
+      finally{if(generation.current===request)setLoading(false);}
+    })();
+    return()=>{generation.current++;};
+  },[ticketId,allowed,revision]);
+  async function prepareFile(file:CaseEvidenceRow){
+    const request=generation.current;
+    try{
+      const assurance=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      const scope=await (supabase as any).rpc("apois_case_access",{_ticket_id:ticketId});
+      if(!allowed||assurance.error||assurance.data?.currentLevel!=="aal2"||scope.error||scope.data!=="staff"||!file.object_path.startsWith(ticketId+"/"))throw Error("forbidden");
+      const result=await supabase.storage.from("apois-case-evidence").createSignedUrl(file.object_path,60);
+      if(result.error||!result.data?.signedUrl)throw Error("signed_url_failed");
+      if(generation.current===request)setLinks(old=>({...old,[file.id]:result.data.signedUrl}));
+    }catch{if(generation.current===request)setError(true);}
+  }
+  return <section className="space-y-3 rounded-xl border border-border p-3" aria-label="Histórico e anexos do protocolo">
+    <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Histórico do atendimento</h3><DSButton variant="outline" size="sm" disabled={loading} onClick={()=>setRevision(v=>v+1)}>Atualizar</DSButton></div>
+    {loading?<p role="status">Carregando histórico…</p>:null}
+    {error?<p role="alert" className="text-destructive text-sm">Não foi possível confirmar o acesso ou carregar os dados. Atualize e tente novamente.</p>:null}
+    {!loading&&!error&&!events.length?<p className="text-sm text-muted-foreground">Nenhuma atualização registrada.</p>:null}
+    {events.map(event=><article key={event.id} className="rounded-lg border border-border p-3 text-sm">
+      <p className="font-semibold">{event.actor_role==="staff"?"Equipe APOIS":event.actor_role==="driver"?"Motorista":"Passageiro"} · {safeDate(event.created_at)?formatDate(event.created_at):"Data indisponível"}</p>
+      {!event.visible_to_parties?<p className="text-xs font-bold text-amber-700">Nota interna — não visível aos participantes</p>:null}
+      <p className="whitespace-pre-wrap break-words">{event.message}</p>
+    </article>)}
+    <h3 className="font-semibold">Anexos privados</h3>
+    {!loading&&!files.length?<p className="text-sm text-muted-foreground">Nenhum anexo disponível.</p>:null}
+    {files.map(file=><div key={file.id} className="space-y-1 rounded-lg border border-border p-3 text-sm"><p className="break-words">{file.file_name}</p><DSButton variant="outline" size="sm" onClick={()=>void prepareFile(file)}>Preparar acesso temporário</DSButton>{links[file.id]?<a className="block underline text-primary" href={links[file.id]} target="_blank" rel="noopener noreferrer">Abrir anexo (link de 60 segundos)</a>:null}</div>)}
+    <p className="text-xs text-muted-foreground">Consulta limitada aos primeiros 200 eventos e 100 anexos. Respostas e notas novas dependem de validação da autorização de escrita no servidor.</p>
+  </section>;
 }
