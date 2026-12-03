@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Temporary Phase 8 bridge until generated Supabase types include canonical admin RPCs. */
 import { supabase } from "@/integrations/supabase/client";
+import { createContext } from "react";
 
 export type AdminAccessContext = {
   authorized: boolean;
@@ -8,6 +9,10 @@ export type AdminAccessContext = {
   email: string | null;
   permissions: string[];
 };
+
+// In-memory, route-scoped presentation context supplied only after MFA/RBAC verification.
+// Never a substitute for authorization at the server or database.
+export const VerifiedAdminAccessContext = createContext<AdminAccessContext | null>(null);
 
 type ProfileRow = {
   role: string;
