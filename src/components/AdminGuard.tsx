@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { loadAdminAccess } from "@/lib/adminAccess";
+import { loadAdminAccess, VerifiedAdminAccessContext, type AdminAccessContext } from "@/lib/adminAccess";
 import { ADMIN_NAV } from "@/components/admin/AdminSidebar";
-import { DSButton, Loading } from "@/design-system";
+import { DSButton } from "@/design-system";
 import { AdminMfaGate } from "@/components/AdminMfaGate";
 
 type State = "loading" | "ok" | "mfa" | "no-session" | "no-admin" | "no-permission" | "error";
@@ -13,6 +13,7 @@ export function AdminGuard({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [state, setState] = useState<State>("loading");
+  const [verified, setVerified] = useState<{pathname:string;access:AdminAccessContext}|null>(null);
   const [fallbackRoute, setFallbackRoute] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -23,6 +24,7 @@ export function AdminGuard({ children }: { children: ReactNode }) {
     let mounted = true;
     const requestId = ++requestRef.current;
     setState("loading");
+    setVerified(null);
     setFallbackRoute(null);
     setActionError(null);
 
@@ -72,6 +74,7 @@ export function AdminGuard({ children }: { children: ReactNode }) {
           return;
         }
 
+        setVerified({pathname,access});
         setState("ok");
       } catch (error) {
         if (!mounted || requestId !== requestRef.current) return;
@@ -90,11 +93,15 @@ export function AdminGuard({ children }: { children: ReactNode }) {
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT" || !session) {
         requestRef.current += 1;
+        setVerified(null);
         setState("no-session");
         setFallbackRoute(null);
         return;
       }
       if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "USER_UPDATED") {
+        requestRef.current += 1;
+        setVerified(null);
+        setState("loading");
         setRetryNonce((value) => value + 1);
       }
     });
@@ -127,14 +134,18 @@ export function AdminGuard({ children }: { children: ReactNode }) {
     }
   }
 
-  if (state === "loading") {
+  // Never render protected children using a grant from a different route.
+  // Neutral light skeleton replaces the dark full-screen permission message.
+  if (state === "loading" || (state === "ok" && verified?.pathname !== pathname)) {
     return (
-      <div
-        className="flex min-h-dvh items-center justify-center bg-background p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))]"
-        role="status"
-        aria-live="polite"
-      >
-        <Loading label="Verificando permissões..." />
+      <div className="min-h-dvh bg-[#F7F7F8] p-4 text-[#111827]" role="status" aria-label="Carregando página" aria-live="polite">
+        <div aria-hidden="true" className="mx-auto w-full max-w-6xl space-y-4 motion-safe:animate-pulse">
+          <div className="h-16 rounded-xl border border-[#E2E4E8] bg-white" />
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[0,1,2].map(i=><div key={i} className="h-24 rounded-xl border border-[#E2E4E8] bg-white" />)}
+          </div>
+          <div className="h-64 rounded-xl border border-[#E2E4E8] bg-white" />
+        </div>
       </div>
     );
   }
@@ -231,7 +242,8 @@ export function AdminGuard({ children }: { children: ReactNode }) {
     );
   }
 
-  return <>{children}</>;
+  if (!verified || verified.pathname !== pathname || state !== "ok") return null;
+  return <VerifiedAdminAccessContext.Provider value={verified.access}>{children}</VerifiedAdminAccessContext.Provider>;
 }
 
 function GuardState({
