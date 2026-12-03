@@ -236,8 +236,8 @@ function AdminSupportPage() {
 
   return (
     <AdminLayout
-      title="Suporte"
-      description="Fila real de passenger_support_tickets com atualização server-side auditada"
+      title="Central de Ocorrências"
+      description="Acompanhe protocolos e solicitações de atendimento dos passageiros."
       actions={
         <DSButton
           variant="outline"
@@ -257,9 +257,7 @@ function AdminSupportPage() {
     >
       <DSCard className="mb-4 border-primary/20 bg-primary/5">
         <DSCardContent className="p-4 text-sm leading-6 text-muted-foreground">
-          A fonte canônica atual é <strong>passenger_support_tickets</strong>. O schema consolidado
-          ainda não possui uma entidade equivalente de ticket do Motorista; o painel não simula essa
-          funcionalidade.
+          Nesta área você acompanha os chamados dos passageiros. A abertura de chamados próprios pelos motoristas ainda não está disponível.
         </DSCardContent>
       </DSCard>
 
@@ -314,7 +312,7 @@ function AdminSupportPage() {
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Inbox}
-          title="Nenhum ticket encontrado"
+          title="Nenhuma ocorrência encontrada"
           description={query.trim() || statusFilter !== "all" ? "Ajuste os filtros ou a busca." : "Aguarde novas solicitações de suporte."}
         />
       ) : (
