@@ -346,7 +346,7 @@ function AdminSupportContent() {
                   )}
 
                   <DSButton variant="outline" className="min-h-11 w-full" onClick={()=>setSelectedCase(current=>current===ticket.id?null:ticket.id)} aria-expanded={selectedCase===ticket.id}>{selectedCase===ticket.id?"Fechar histórico":"Ver histórico e anexos"}</DSButton>
-                  {selectedCase===ticket.id&&<AdminCaseReadRoom key={ticket.id} ticketId={ticket.id}/>}
+                  {selectedCase===ticket.id&&<AdminCaseReadRoom key={ticket.id} ticketId={ticket.id} ticketStatus={ticket.status}/>}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-sm">
                       <span className="font-medium text-muted-foreground">Status</span>
@@ -408,7 +408,7 @@ function Metric({ icon: Icon, label, value }: { icon: typeof Inbox; label: strin
 
 type CaseEventRow={id:string;actor_role:string;kind:string;visible_to_parties:boolean;message:string;created_at:string};
 type CaseEvidenceRow={id:string;file_name:string;object_path:string;uploaded_at:string};
-function AdminCaseReadRoom({ticketId}:{ticketId:string}){
+function AdminCaseReadRoom({ticketId,ticketStatus}:{ticketId:string;ticketStatus:TicketStatus}){
   const access=useContext(VerifiedAdminAccessContext);
   const allowed=hasAdminPermission(access,"support.read");
   const [events,setEvents]=useState<CaseEventRow[]>([]);
@@ -418,6 +418,11 @@ function AdminCaseReadRoom({ticketId}:{ticketId:string}){
   const [revision,setRevision]=useState(0);
   const [links,setLinks]=useState<Record<string,string>>({});
   const generation=useRef(0);
+  const [draft,setDraft]=useState("");
+  const [noteMode,setNoteMode]=useState(false);
+  const [sending,setSending]=useState(false);
+  const [sendError,setSendError]=useState<string|null>(null);
+  const sendLock=useRef(false);
   useEffect(()=>{
     const request=++generation.current;
     setLoading(true);setError(false);setEvents([]);setFiles([]);setLinks({});
@@ -441,6 +446,22 @@ function AdminCaseReadRoom({ticketId}:{ticketId:string}){
     })();
     return()=>{generation.current++;};
   },[ticketId,allowed,revision]);
+  async function sendEvent(){
+    const message=draft.trim();
+    if(!allowed||sendLock.current||message.length<3||message.length>4000||(!noteMode&&!["open","in_progress"].includes(ticketStatus)))return;
+    const request=generation.current;
+    sendLock.current=true;setSending(true);setSendError(null);
+    try{
+      const assurance=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      const db=supabase as any;
+      const scope=await db.rpc("apois_case_access",{_ticket_id:ticketId});
+      if(generation.current!==request||assurance.error||assurance.data?.currentLevel!=="aal2"||scope.error||scope.data!=="staff")throw Error("forbidden");
+      const result=await db.rpc(noteMode?"apois_case_internal_note":"apois_case_reply",{_ticket_id:ticketId,_message:message});
+      if(result.error||typeof result.data!=="string"||!result.data)throw Error("unconfirmed");
+      if(generation.current===request){setDraft("");setRevision(v=>v+1);toast.success(noteMode?"Nota interna registrada.":"Resposta registrada.");}
+    }catch{if(generation.current===request)setSendError("Não foi possível confirmar o registro. Atualize o histórico antes de reenviar.");}
+    finally{sendLock.current=false;setSending(false);}
+  }
   async function prepareFile(file:CaseEvidenceRow){
     const request=generation.current;
     try{
@@ -453,7 +474,7 @@ function AdminCaseReadRoom({ticketId}:{ticketId:string}){
     }catch{if(generation.current===request)setError(true);}
   }
   return <section className="space-y-3 rounded-xl border border-border p-3" aria-label="Histórico e anexos do protocolo">
-    <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Histórico do atendimento</h3><DSButton variant="outline" size="sm" disabled={loading} onClick={()=>setRevision(v=>v+1)}>Atualizar</DSButton></div>
+    <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Histórico do atendimento</h3><DSButton variant="outline" size="sm" disabled={loading||sending} onClick={()=>setRevision(v=>v+1)}>Atualizar</DSButton></div>
     {loading?<p role="status">Carregando histórico…</p>:null}
     {error?<p role="alert" className="text-destructive text-sm">Não foi possível confirmar o acesso ou carregar os dados. Atualize e tente novamente.</p>:null}
     {!loading&&!error&&!events.length?<p className="text-sm text-muted-foreground">Nenhuma atualização registrada.</p>:null}
@@ -465,6 +486,14 @@ function AdminCaseReadRoom({ticketId}:{ticketId:string}){
     <h3 className="font-semibold">Anexos privados</h3>
     {!loading&&!files.length?<p className="text-sm text-muted-foreground">Nenhum anexo disponível.</p>:null}
     {files.map(file=><div key={file.id} className="space-y-1 rounded-lg border border-border p-3 text-sm"><p className="break-words">{file.file_name}</p><DSButton variant="outline" size="sm" onClick={()=>void prepareFile(file)}>Preparar acesso temporário</DSButton>{links[file.id]?<a className="block underline text-primary" href={links[file.id]} target="_blank" rel="noopener noreferrer">Abrir anexo (link de 60 segundos)</a>:null}</div>)}
-    <p className="text-xs text-muted-foreground">Consulta limitada aos primeiros 200 eventos e 100 anexos. Respostas e notas novas dependem de validação da autorização de escrita no servidor.</p>
+    <div className="space-y-2 border-t border-border pt-3">
+      <h3 className="font-semibold">Registrar manifestação da equipe</h3>
+      <label className="block text-sm">Visibilidade<select className="mt-1 min-h-11 w-full rounded-md border border-input bg-background p-2" value={noteMode?"internal":"public"} disabled={sending} onChange={event=>setNoteMode(event.target.value==="internal")}><option value="public">Resposta aos participantes</option><option value="internal">Nota interna da equipe</option></select></label>
+      <p className="text-xs text-muted-foreground">{noteMode?"Somente a equipe autorizada poderá ler esta nota.":"A resposta poderá ser lida pelos participantes autorizados."}</p>
+      <textarea aria-label="Manifestação da equipe" className="min-h-24 w-full rounded-md border border-input bg-background p-3 text-sm" value={draft} maxLength={4000} disabled={sending} onChange={event=>setDraft(event.target.value)}/>
+      <DSButton className="min-h-11 w-full" disabled={loading||sending||draft.trim().length<3||(!noteMode&&!["open","in_progress"].includes(ticketStatus))} onClick={()=>void sendEvent()}>{sending?"Registrando…":noteMode?"Registrar nota interna":"Enviar resposta"}</DSButton>
+      {sendError?<p role="alert" className="text-sm text-destructive">{sendError}</p>:null}
+    </div>
+    <p className="text-xs text-muted-foreground">Consulta limitada aos primeiros 200 eventos e 100 anexos. Respostas e notas seguem as permissões vigentes do servidor.</p>
   </section>;
 }
