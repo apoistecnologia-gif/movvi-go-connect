@@ -1,3 +1,4 @@
+import { directRideReceiptState } from "@/lib/adminDirectPix";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Car, Clock, Eye, MapPin, RefreshCw, Search } from "lucide-react";
@@ -75,7 +76,7 @@ function cleanText(value: unknown, fallback = "") {
 
 function ridePaymentLabel(ride: RideRow) {
   if (ride.payment_method !== "pix_direct") return ride.payment_method;
-  const state = ride.payment_status === "paid" && ride.status === "finalizada" ? "recebimento declarado pelo motorista" : ride.status.startsWith("cancelada") || ride.status === "expired" ? "corrida encerrada sem confirmação" : "recebimento não confirmado";
+  const state = directRideReceiptState(ride.payment_status, ride.status);
   return `Pix direto ao motorista · ${state}`;
 }
 

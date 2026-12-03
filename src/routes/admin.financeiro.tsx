@@ -1,3 +1,4 @@
+import { directSettlementConfirmed } from "@/lib/adminDirectPix";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, RefreshCw, ReceiptText, Wallet, WalletCards } from "lucide-react";
@@ -150,7 +151,7 @@ function AdminFinanceiroPage() {
           metodo: cleanText(row.payment_method),
           pagamento: cleanText(row.payment_status),
           natureza_pagamento: row.payment_method === "pix_direct" ? "direto_ao_motorista" : "",
-          confirmacao: row.payment_method === "pix_direct" ? (row.payment_status === "confirmed" && row.status === "settled" ? "declarada_pelo_motorista_sem_verificacao_bancaria" : "nao_confirmada") : "",
+          confirmacao: row.payment_method === "pix_direct" ? (directSettlementConfirmed(row.payment_status, row.status) ? "declarada_pelo_motorista_sem_verificacao_bancaria" : "nao_confirmada") : "",
           settlement: cleanText(row.status),
           passenger_charge: (safeCents(row.passenger_charge_cents) / 100).toFixed(2),
           driver_earning: (safeCents(row.driver_earning_cents) / 100).toFixed(2),
@@ -191,7 +192,7 @@ function AdminFinanceiroPage() {
             onClick={exportSettlements}
             disabled={!summary || loading || summary.recent_settlements.length === 0}
             className="min-h-11 gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label="Exportar settlements recentes em CSV"
+            aria-label="Exportar até 50 registros financeiros recentes em CSV"
           >
             <Download className="h-4 w-4" aria-hidden="true" /> CSV
           </DSButton>
@@ -336,7 +337,7 @@ function AdminFinanceiroPage() {
                             <DSBadge variant="muted">{paymentMethod === "pix_direct" ? "Pix direto ao motorista" : paymentMethod.replace(/_/g, " ")}</DSBadge>
                             {date ? <time className="ml-auto shrink-0 text-xs text-muted-foreground" dateTime={date.toISOString()}>{formatDate(date.toISOString())}</time> : null}
                           </div>
-                          {paymentMethod === "pix_direct" && <p className="text-xs text-muted-foreground">{row.payment_status === "confirmed" && row.status === "settled" ? "Recebimento declarado pelo motorista" : "Recebimento não confirmado"} · Sem verificação bancária ou repasse APOIS.</p>}
+                          {paymentMethod === "pix_direct" && <p className="text-xs text-muted-foreground">{directSettlementConfirmed(row.payment_status, row.status) ? "Recebimento declarado pelo motorista" : "Recebimento não confirmado"} · Sem verificação bancária ou repasse APOIS.</p>}
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                             <MoneyLine label="Passageiro" value={row.passenger_charge_cents} />
                             <MoneyLine label={paymentMethod === "pix_direct" ? "Valor registrado do motorista" : "Motorista"} value={row.driver_earning_cents} />
