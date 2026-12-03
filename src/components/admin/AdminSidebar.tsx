@@ -1,6 +1,6 @@
 import { APOIS_OFFICIAL_RED_LOGO_URL } from "@/assets/apoisOfficial2026";
 import { Link, useRouterState, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import {
   LayoutDashboard,
   Users,
@@ -22,7 +22,7 @@ import {
 import { DSButton } from "@/design-system";
 
 import { supabase } from "@/integrations/supabase/client";
-import { loadAdminAccess, type AdminAccessContext } from "@/lib/adminAccess";
+import { loadAdminAccess, VerifiedAdminAccessContext, type AdminAccessContext } from "@/lib/adminAccess";
 
 type Item = { to: string; label: string; icon: LucideIcon; permission: string };
 
@@ -83,8 +83,9 @@ function SidebarBrand() {
 export function AdminSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
-  const [access, setAccess] = useState<AdminAccessContext | null>(null);
-  const [loadingAccess, setLoadingAccess] = useState(true);
+  const verifiedAccess=useContext(VerifiedAdminAccessContext);
+  const [access, setAccess] = useState<AdminAccessContext | null>(verifiedAccess);
+  const [loadingAccess, setLoadingAccess] = useState(!verifiedAccess);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -106,6 +107,12 @@ export function AdminSidebar({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   useEffect(() => {
+    if (verifiedAccess) {
+      setAccess(verifiedAccess);
+      setAccessError(null);
+      setLoadingAccess(false);
+      return;
+    }
     let alive = true;
     setLoadingAccess(true);
     void loadAdminAccess()
@@ -126,13 +133,14 @@ export function AdminSidebar({ onNavigate }: { onNavigate?: () => void }) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [verifiedAccess]);
 
   const visibleNav = useMemo(() => {
-    if (!access) return [];
-    const permissionSet = new Set(access.permissions.filter(Boolean));
+    const current=verifiedAccess??access;
+    if (!current?.authorized) return [];
+    const permissionSet = new Set(current.permissions.filter(Boolean));
     return ADMIN_NAV.filter((item) => permissionSet.has(item.permission));
-  }, [access]);
+  }, [verifiedAccess,access]);
 
   async function signOut() {
     if (signingOut) return;
