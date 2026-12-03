@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Temporary Phase 8 bridge until generated Supabase types include canonical admin RPCs. */
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import {
   Car,
   Users,
@@ -111,8 +112,9 @@ function safeMoney(value: unknown) {
 }
 
 function validCoordinate(lat: unknown, lng: unknown) {
-  const latitude = Number(lat);
-  const longitude = Number(lng);
+  if(typeof lat!=="number"||typeof lng!=="number")return false;
+  const latitude = lat;
+  const longitude = lng;
   return (
     Number.isFinite(latitude) &&
     Number.isFinite(longitude) &&
@@ -143,6 +145,12 @@ function mapRideStatus(value: unknown): { key: StatusKey; label: string } {
 const centsToBrl = (value: unknown) => formatBRL(safeMoney(value) / 100);
 
 function AdminDashboardPage() {
+  return <AdminLayout title="Dashboard" description="Visão operacional e financeira canônica do APOIS Corridas"><AdminDashboardContent /></AdminLayout>;
+}
+
+function AdminDashboardContent() {
+  const access=useContext(VerifiedAdminAccessContext);
+  const canRead=hasAdminPermission(access,"metrics.read");
   const [metrics, setMetrics] = useState<AdminDashboardMetrics>(EMPTY_METRICS);
   const [online, setOnline] = useState<OnlineDriver[]>([]);
   const [recent, setRecent] = useState<RecentRide[]>([]);
@@ -166,6 +174,7 @@ function AdminDashboardPage() {
   );
 
   useEffect(() => {
+    if(!canRead)return;
     const requestId = ++requestRef.current;
     setLoading(true);
     setError(null);
@@ -245,15 +254,17 @@ function AdminDashboardPage() {
     return () => {
       requestRef.current += 1;
     };
-  }, [tick]);
+  }, [tick,canRead]);
 
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === "visible") reload();
     };
+    if(!canRead)return;
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, []);
+    window.addEventListener("online",reload);
+    return () => {document.removeEventListener("visibilitychange", onVisible);window.removeEventListener("online",reload);};
+  }, [canRead]);
 
   useRealtimeTable("rides", reload);
   useRealtimeTable("drivers", reload);
@@ -268,11 +279,10 @@ function AdminDashboardPage() {
       : null;
   }, [online]);
 
+  if(!canRead)return <p role="alert">Acesso ao dashboard não autorizado.</p>;
   return (
-    <AdminLayout
-      title="Dashboard"
-      description="Visão operacional e financeira canônica do APOIS Corridas"
-      actions={
+    <>
+      <div className="mb-3 flex justify-end">{
         <DSButton
           variant="outline"
           size="sm"
@@ -284,8 +294,7 @@ function AdminDashboardPage() {
           <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin motion-reduce:animate-none" : ""}`} aria-hidden="true" />
           {loading ? "Atualizando…" : "Atualizar"}
         </DSButton>
-      }
-    >
+      }</div>
       {error ? (
         <div className="mb-4 space-y-3 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive" role="alert">
           <p>{error}</p>
@@ -381,7 +390,7 @@ function AdminDashboardPage() {
           </DSCardContent>
         </DSCard>
       </div>
-    </AdminLayout>
+    </>
   );
 }
 

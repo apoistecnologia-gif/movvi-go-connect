@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Temporary Phase 8 bridge until generated Supabase types include canonical admin RPCs. */
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Car,
@@ -26,7 +26,7 @@ import {
   StatusPill,
 } from "@/design-system";
 import { formatDate } from "@/lib/formatters";
-import { loadAdminAccess } from "@/lib/adminAccess";
+import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import { updateAdminSosAlert } from "@/lib/adminControlPlane";
 import { APOIS_ADMIN_MAP } from "@/lib/adminVisual";
 import { toast } from "sonner";
@@ -126,8 +126,9 @@ function safeDate(value: unknown) {
 }
 
 function safeCoordinate(latValue: unknown, lngValue: unknown) {
-  const lat = Number(latValue);
-  const lng = Number(lngValue);
+  if(typeof latValue!=="number"||typeof lngValue!=="number")return null;
+  const lat = latValue;
+  const lng = lngValue;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
   return { lat, lng };
@@ -144,6 +145,13 @@ function normalizeSosStatus(value: unknown): SosStatus {
 }
 
 function OpsCenterPage() {
+  return <AdminLayout title="Central de Operações" description="Motoristas, corridas ativas e alertas SOS no schema canônico"><OpsCenterContent /></AdminLayout>;
+}
+
+function OpsCenterContent() {
+  const access=useContext(VerifiedAdminAccessContext);
+  const canRead=hasAdminPermission(access,"operations.read");
+  const canManage=hasAdminPermission(access,"operations.manage");
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [rides, setRides] = useState<Ride[]>([]);
   const [sos, setSos] = useState<Sos[]>([]);
@@ -152,11 +160,17 @@ function OpsCenterPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [busyAlert, setBusyAlert] = useState<string | null>(null);
-  const [canManage, setCanManage] = useState(false);
+  const [lastSuccess,setLastSuccess]=useState<number|null>(null);
+  const [clock,setClock]=useState(()=>Date.now());
+  const [network,setNetwork]=useState(()=>typeof navigator!=="undefined"&&navigator.onLine);
+  const inFlight=useRef(false);
+  const live=useRef(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const requestRef = useRef(0);
 
   async function loadAll() {
+    if(!canRead||!live.current||inFlight.current||!navigator.onLine)return;
+    inFlight.current=true;
     const requestId = ++requestRef.current;
     setLoading(true);
     setLoadError(null);
@@ -166,21 +180,21 @@ function OpsCenterPage() {
         db
           .from("drivers")
           .select(
-            "id,user_id,name,is_online,current_lat,current_lng,last_location_at,category,city,vehicle_model,vehicle_plate,vehicle_color,approval_status",
+            "id,user_id,name,is_online,current_lat,current_lng,last_location_at,category,city,vehicle_model,vehicle_plate,vehicle_color,approval_status", {count:"exact"},
           )
           .eq("approval_status", "aprovado")
           .order("is_online", { ascending: false }),
         db
           .from("rides")
           .select(
-            "id,status,category,passenger_id,driver_id,driver_name,origin_name,destination_name,payment_method,created_at,accepted_at,driver_arrived_at,started_at,completed_at",
+            "id,status,category,passenger_id,driver_id,driver_name,origin_name,destination_name,payment_method,created_at,accepted_at,driver_arrived_at,started_at,completed_at", {count:"exact"},
           )
           .in("status", ACTIVE_RIDE_STATUSES)
           .order("created_at", { ascending: false }),
         db
           .from("sos_alerts")
           .select(
-            "id,user_id,driver_id,ride_id,lat,lng,message,severity,status,created_at,updated_at",
+            "id,user_id,driver_id,ride_id,lat,lng,message,severity,status,created_at,updated_at", {count:"exact"},
           )
           .in("status", ["open", "acknowledged"])
           .order("created_at", { ascending: false }),
@@ -189,6 +203,9 @@ function OpsCenterPage() {
       if (driverResult.error) throw driverResult.error;
       if (rideResult.error) throw rideResult.error;
       if (sosResult.error) throw sosResult.error;
+      for(const result of [driverResult,rideResult,sosResult]){
+        if(typeof result.count!=="number"||result.count!==(result.data??[]).length)throw new Error("operations_snapshot_incomplete");
+      }
 
       const nextDrivers = ((driverResult.data ?? []) as Driver[])
         .filter((driver) => Boolean(cleanText(driver.id)))
@@ -303,6 +320,7 @@ function OpsCenterPage() {
       } else {
         setSosDrivers(new Map());
       }
+      if(requestId===requestRef.current){const now=Date.now();setLastSuccess(now);setClock(now);}
     } catch (error) {
       if (requestId !== requestRef.current) return;
       setDrivers([]);
@@ -310,59 +328,59 @@ function OpsCenterPage() {
       setSos([]);
       setSosDrivers(new Map());
       setPassengers(new Map());
-      setLoadError("Não foi possível carregar a Central de Operações agora. Tente novamente.");
+      setLastSuccess(null);
+      setLoadError(error instanceof Error&&error.message==="operations_snapshot_incomplete"?"Consulta incompleta: os totais não podem ser confirmados.":"Não foi possível carregar a Central de Operações agora. Tente novamente.");
       if (import.meta.env.DEV) console.warn("[APOIS Admin] falha na Central de Operações", error);
     } finally {
-      if (requestId === requestRef.current) setLoading(false);
+      if (requestId === requestRef.current){inFlight.current=false;setLoading(false);}
     }
   }
 
   useEffect(() => {
-    void loadAll();
-    let alive = true;
-    let refreshTimer: number | null = null;
-    const scheduleRefresh = () => {
-      if (refreshTimer != null) window.clearTimeout(refreshTimer);
-      refreshTimer = window.setTimeout(() => void loadAll(), 250);
+    if(!canRead)return;
+    live.current=true;inFlight.current=false;
+    let alive=true;
+    let refreshTimer: number|null=null;
+    const scheduleRefresh=()=>{
+      if(!alive||document.visibilityState!=="visible"||!navigator.onLine||refreshTimer!==null)return;
+      refreshTimer=window.setTimeout(()=>{refreshTimer=null;if(alive)void loadAll();},350);
     };
-    void loadAdminAccess()
-      .then((access) => {
-        if (alive) setCanManage(Boolean(access?.permissions.includes("operations.manage")));
-      })
-      .catch((error) => {
-        if (alive) setCanManage(false);
-        if (import.meta.env.DEV) console.warn("[APOIS Admin] falha ao carregar permissão de operações", error);
-      });
-    const channel = supabase
-      .channel("admin-ops-canonical")
-      .on("postgres_changes", { event: "*", schema: "public", table: "drivers" }, scheduleRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "rides" }, scheduleRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "sos_alerts" }, (payload) => {
-        if (payload.eventType === "INSERT") toast.error("Novo alerta SOS recebido na Central de Operações.");
+    const connection=()=>{if(!alive)return;setNetwork(navigator.onLine);setClock(Date.now());if(navigator.onLine)scheduleRefresh();};
+    const channel=supabase.channel("admin-ops-canonical")
+      .on("postgres_changes",{event:"*",schema:"public",table:"drivers"},scheduleRefresh)
+      .on("postgres_changes",{event:"*",schema:"public",table:"rides"},scheduleRefresh)
+      .on("postgres_changes",{event:"*",schema:"public",table:"sos_alerts"},payload=>{
+        if(alive&&payload.eventType==="INSERT")toast.error("Novo alerta SOS recebido na Central de Operações.");
         scheduleRefresh();
-      })
-      .subscribe();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") scheduleRefresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      alive = false;
-      requestRef.current += 1;
-      if (refreshTimer != null) window.clearTimeout(refreshTimer);
-      document.removeEventListener("visibilitychange", onVisible);
+      }).subscribe(status=>{if(status==="SUBSCRIBED")scheduleRefresh();});
+    const timer=window.setInterval(()=>{if(!alive)return;setClock(Date.now());scheduleRefresh();},15000);
+    document.addEventListener("visibilitychange",connection);
+    window.addEventListener("online",connection);window.addEventListener("offline",connection);
+    connection();
+    return ()=>{
+      alive=false;live.current=false;requestRef.current+=1;inFlight.current=false;
+      if(refreshTimer!==null)window.clearTimeout(refreshTimer);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",connection);
+      window.removeEventListener("online",connection);window.removeEventListener("offline",connection);
       void supabase.removeChannel(channel);
     };
-  }, []);
+  },[canRead]);
 
+  // Presence is a snapshot, not dispatch eligibility. GPS older than 60s is not a live position.
+  const snapshotCurrent=network&&lastSuccess!==null&&clock-lastSuccess<=45000&&clock>=lastSuccess&&!loadError;
+  const recentGps=(driver:Driver)=>{
+    const t=Date.parse(driver.last_location_at??"");
+    return snapshotCurrent&&Number.isFinite(t)&&clock-t>=0&&clock-t<=60000&&safeCoordinate(driver.current_lat,driver.current_lng)!==null;
+  };
   const onlineDrivers = useMemo(() => drivers.filter((driver) => driver.is_online), [drivers]);
   const busyDriverIds = useMemo(
     () => new Set(rides.map((ride) => ride.driver_id).filter((id): id is string => Boolean(id))),
     [rides],
   );
   const availableDrivers = useMemo(
-    () => onlineDrivers.filter((driver) => !busyDriverIds.has(driver.id)),
-    [busyDriverIds, onlineDrivers],
+    () => onlineDrivers.filter((driver) => !busyDriverIds.has(driver.id)&&recentGps(driver)),
+    [busyDriverIds, onlineDrivers, snapshotCurrent, clock],
   );
   const searchingRides = useMemo(() => rides.filter((ride) => ride.status === "procurar_motorista"), [rides]);
   const inProgressRides = useMemo(() => rides.filter((ride) => ride.status !== "procurar_motorista"), [rides]);
@@ -384,9 +402,9 @@ function OpsCenterPage() {
     const alert = sos.find((item) => safeCoordinate(item.lat, item.lng));
     const alertCoordinate = alert ? safeCoordinate(alert.lat, alert.lng) : null;
     if (alertCoordinate) return alertCoordinate;
-    const driver = onlineDrivers.find((item) => safeCoordinate(item.current_lat, item.current_lng));
+    const driver = onlineDrivers.find(recentGps);
     return driver ? safeCoordinate(driver.current_lat, driver.current_lng) : null;
-  }, [onlineDrivers, sos]);
+  }, [onlineDrivers, sos, snapshotCurrent, clock]);
 
   function getSosActor(alert: Sos): SosActor {
     if (alert.driver_id) {
@@ -398,7 +416,7 @@ function OpsCenterPage() {
   }
 
   async function setSosStatus(alert: Sos, status: "acknowledged" | "resolved") {
-    if (!canManage) {
+    if (!canRead||!canManage) {
       toast.error("Sua função administrativa possui somente leitura operacional.");
       return;
     }
@@ -410,6 +428,8 @@ function OpsCenterPage() {
     }
     setBusyAlert(alert.id);
     try {
+      const {data,error}=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if(error||data?.currentLevel!=="aal2"||!live.current)throw new Error("operations_mfa_required");
       await updateAdminSosAlert(alert.id, status);
       toast.success(status === "acknowledged" ? "SOS assumido pela operação" : "SOS marcado como resolvido");
       await loadAll();
@@ -421,19 +441,16 @@ function OpsCenterPage() {
     }
   }
 
+  if(!canRead)return <p role="alert">Acesso operacional não autorizado.</p>;
   return (
-    <AdminLayout
-      title="Central de Operações"
-      description="Motoristas, corridas ativas e alertas SOS no schema canônico"
-      actions={
-        <span className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary/10 px-3 py-2 text-sm text-primary" role="status" aria-live="polite">
-          <Circle className="h-2 w-2 fill-current" aria-hidden="true" /> Ao vivo
-        </span>
-      }
-    >
-      <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-5">
+    <>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-2 text-sm" role="status" aria-live="polite"><Circle className="h-2 w-2 fill-current" aria-hidden="true" />{snapshotCurrent?`Dados consultados às ${new Date(lastSuccess!).toLocaleTimeString("pt-BR")}`:network?"Dados não confirmados / aguardando atualização":"Sem conexão — dados não confirmados"}</span>
+        <DSButton variant="outline" disabled={loading||!network} onClick={()=>void loadAll()}>Atualizar</DSButton>
+      </div>
+      <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-5" aria-label={snapshotCurrent?"Última consulta confirmada":"Dados não confirmados"}>
         <Kpi label="Online" value={onlineDrivers.length} />
-        <Kpi label="Disponíveis" value={availableDrivers.length} />
+        <Kpi label="Sem corrida · GPS recente" value={availableDrivers.length} />
         <Kpi label="Buscando" value={searchingRides.length} />
         <Kpi label="Em atendimento" value={inProgressRides.length} />
         <Kpi label="SOS ativos" value={sos.length} danger={sos.length > 0} />
@@ -500,7 +517,7 @@ function OpsCenterPage() {
             <div className="h-[clamp(320px,55vh,520px)] min-h-[320px] w-full min-w-0">
               <MovviMap center={mapCenter}>
                 {typeof window !== "undefined" && (window as any).google?.maps
-                  ? onlineDrivers.map((driver) => {
+                  ? onlineDrivers.filter(recentGps).map((driver) => {
                       const coordinate = safeCoordinate(driver.current_lat, driver.current_lng);
                       if (!coordinate) return null;
                       return (
@@ -599,7 +616,7 @@ function OpsCenterPage() {
         <InfoCard icon={Users} title="Passageiros ativos" value={`${new Set(rides.map((ride) => ride.passenger_id)).size}`} />
         <InfoCard icon={RouteIcon} title="Corridas ativas" value={`${rides.length}`} />
       </div>
-    </AdminLayout>
+    </>
   );
 }
 
