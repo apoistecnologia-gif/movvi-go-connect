@@ -27,6 +27,7 @@ type RideRow = {
   distance_km: number | null;
   duration_min: number | null;
   payment_method: string;
+  payment_status: string | null;
   driver_name: string | null;
   driver_phone: string | null;
   driver_vehicle_model: string | null;
@@ -70,6 +71,12 @@ const money = (value: unknown) => {
 function cleanText(value: unknown, fallback = "") {
   const text = String(value ?? "").trim().replace(/\s+/g, " ");
   return text || fallback;
+}
+
+function ridePaymentLabel(ride: RideRow) {
+  if (ride.payment_method !== "pix_direct") return ride.payment_method;
+  const state = ride.payment_status === "paid" && ride.status === "finalizada" ? "recebimento declarado pelo motorista" : ride.status.startsWith("cancelada") || ride.status === "expired" ? "corrida encerrada sem confirmação" : "recebimento não confirmado";
+  return `Pix direto ao motorista · ${state}`;
 }
 
 function safeDateLabel(value: unknown) {
@@ -153,7 +160,7 @@ function AdminCorridasPage() {
     try {
       const { data: rideData, error: rideError } = await supabase
         .from("rides")
-        .select("id,passenger_id,driver_id,category,status,origin_name,destination_name,estimated_price,final_price,distance_km,duration_min,payment_method,driver_name,driver_phone,driver_vehicle_model,driver_vehicle_color,driver_vehicle_plate,driver_rating,passenger_rating,passenger_rating_comment,cancellation_fee,cancellation_reason,cancelled_by,dispatch_attempts,scheduled_for,accepted_at,driver_arrived_at,started_at,completed_at,cancelled_at,created_at,updated_at")
+        .select("id,passenger_id,driver_id,category,status,origin_name,destination_name,estimated_price,final_price,distance_km,duration_min,payment_method,payment_status,driver_name,driver_phone,driver_vehicle_model,driver_vehicle_color,driver_vehicle_plate,driver_rating,passenger_rating,passenger_rating_comment,cancellation_fee,cancellation_reason,cancelled_by,dispatch_attempts,scheduled_for,accepted_at,driver_arrived_at,started_at,completed_at,cancelled_at,created_at,updated_at")
         .order("created_at", { ascending: false })
         .limit(300);
       if (requestId !== requestRef.current) return;
@@ -250,7 +257,7 @@ function AdminCorridasPage() {
             const passenger = passengerById.get(ride.passenger_id);
             return <DSCard key={ride.id}><DSCardContent className="space-y-3 p-4">
               <div className="flex min-w-0 flex-wrap items-start gap-3"><div className="min-w-0 flex-1 basis-56"><p className="break-all font-mono text-xs text-primary">{ride.id}</p><p className="mt-1 break-words text-sm font-semibold">{ride.origin_name} → {ride.destination_name}</p><p className="break-words text-sm text-muted-foreground">Passageiro: {cleanText(passenger?.name) || `${ride.passenger_id.slice(0, 8)}…`} · Motorista: {ride.driver_name || "Ainda não atribuído"}</p></div><DSBadge variant={rideVariant(ride.status)}>{statusLabel(ride.status)}</DSBadge></div>
-              <div className="flex flex-wrap gap-x-2 gap-y-1 text-sm text-muted-foreground"><span>{ride.category}</span><span aria-hidden="true">•</span><span>{money(ride.final_price ?? ride.estimated_price)}</span><span aria-hidden="true">•</span><span>{ride.payment_method}</span><span aria-hidden="true">•</span><span>{safeDateLabel(ride.created_at)}</span></div>
+              <div className="flex flex-wrap gap-x-2 gap-y-1 text-sm text-muted-foreground"><span>{ride.category}</span><span aria-hidden="true">•</span><span>{money(ride.final_price ?? ride.estimated_price)}</span><span aria-hidden="true">•</span><span>{ridePaymentLabel(ride)}</span><span aria-hidden="true">•</span><span>{safeDateLabel(ride.created_at)}</span></div>
               <DSButton variant="outline" size="sm" onClick={() => setSelected(ride)} className="min-h-11 gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><Eye className="h-4 w-4" aria-hidden="true" /> Detalhes</DSButton>
             </DSCardContent></DSCard>;
           })}
@@ -260,7 +267,7 @@ function AdminCorridasPage() {
       {selected && <DSCard className="mt-6 border-primary/20"><DSCardContent className="space-y-4 p-4 text-sm">
         <div className="flex min-w-0 flex-wrap items-center gap-2"><h2 className="min-w-0 flex-1 break-words font-semibold">Detalhes da corrida</h2><DSButton variant="ghost" size="sm" className="min-h-11" onClick={() => setSelected(null)}>Fechar</DSButton></div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><Detail icon={MapPin} label="Origem" value={selected.origin_name} /><Detail icon={MapPin} label="Destino" value={selected.destination_name} /><Detail icon={Car} label="Categoria" value={selected.category} /><Detail icon={Clock} label="Distância" value={selected.distance_km == null ? "—" : `${selected.distance_km.toFixed(1)} km`} /><Detail icon={Clock} label="Duração" value={selected.duration_min == null ? "—" : `${Math.round(selected.duration_min)} min`} /><Detail icon={Car} label="Motorista" value={selected.driver_name || "Não atribuído"} /></div>
-        <div className="min-w-0 rounded-xl border border-border p-3 text-sm leading-6 text-muted-foreground"><p className="break-words">Estimado: {money(selected.estimated_price)} · Final: {money(selected.final_price)} · Pagamento: {selected.payment_method}</p><p className="mt-1">Tentativas de despacho: {selected.dispatch_attempts}</p>{selected.driver_vehicle_model && <p className="mt-1 break-words">Veículo: {[selected.driver_vehicle_model, selected.driver_vehicle_color, selected.driver_vehicle_plate].filter(Boolean).join(" · ")}</p>}{selected.cancellation_reason && <p className="mt-1 break-words text-destructive">Cancelamento: {selected.cancellation_reason} {selected.cancelled_by ? `(${selected.cancelled_by.replace(/_/g, " ")})` : ""}</p>}{selected.passenger_rating != null && <p className="mt-1 break-words">Avaliação do passageiro: {Math.min(5, selected.passenger_rating).toFixed(1)}{selected.passenger_rating_comment ? ` — ${selected.passenger_rating_comment}` : ""}</p>}{selected.driver_rating != null && <p className="mt-1">Avaliação do motorista: {Math.min(5, selected.driver_rating).toFixed(1)}</p>}</div>
+        <div className="min-w-0 rounded-xl border border-border p-3 text-sm leading-6 text-muted-foreground"><p className="break-words">Estimado: {money(selected.estimated_price)} · Final: {money(selected.final_price)} · Pagamento: {ridePaymentLabel(selected)}</p>{selected.payment_method === "pix_direct" && <p className="mt-1">Registro interno, sem verificação bancária ou intermediação APOIS.</p>}<p className="mt-1">Tentativas de despacho: {selected.dispatch_attempts}</p>{selected.driver_vehicle_model && <p className="mt-1 break-words">Veículo: {[selected.driver_vehicle_model, selected.driver_vehicle_color, selected.driver_vehicle_plate].filter(Boolean).join(" · ")}</p>}{selected.cancellation_reason && <p className="mt-1 break-words text-destructive">Cancelamento: {selected.cancellation_reason} {selected.cancelled_by ? `(${selected.cancelled_by.replace(/_/g, " ")})` : ""}</p>}{selected.passenger_rating != null && <p className="mt-1 break-words">Avaliação do passageiro: {Math.min(5, selected.passenger_rating).toFixed(1)}{selected.passenger_rating_comment ? ` — ${selected.passenger_rating_comment}` : ""}</p>}{selected.driver_rating != null && <p className="mt-1">Avaliação do motorista: {Math.min(5, selected.driver_rating).toFixed(1)}</p>}</div>
       </DSCardContent></DSCard>}
     </AdminLayout>
   );

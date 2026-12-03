@@ -149,6 +149,8 @@ function AdminFinanceiroPage() {
           passageiro: cleanText(row.passenger_id),
           metodo: cleanText(row.payment_method),
           pagamento: cleanText(row.payment_status),
+          natureza_pagamento: row.payment_method === "pix_direct" ? "direto_ao_motorista" : "",
+          confirmacao: row.payment_method === "pix_direct" ? (row.payment_status === "confirmed" && row.status === "settled" ? "declarada_pelo_motorista_sem_verificacao_bancaria" : "nao_confirmada") : "",
           settlement: cleanText(row.status),
           passenger_charge: (safeCents(row.passenger_charge_cents) / 100).toFixed(2),
           driver_earning: (safeCents(row.driver_earning_cents) / 100).toFixed(2),
@@ -200,7 +202,7 @@ function AdminFinanceiroPage() {
         <DSCardContent className="p-4 text-sm leading-6 text-muted-foreground">
           A fonte de verdade desta tela é{" "}
           <strong>ride_settlements + ledgers + driver_withdrawals</strong>. O valor bruto de uma
-          corrida não é chamado de receita APOIS. Mensalidade do motorista e provedores legados não
+          corrida não é chamado de receita APOIS. Pix direto é registro de recebimento declarado pelo motorista, sem verificação bancária, cobrança ou repasse pela APOIS. Mensalidade do motorista e provedores legados não
           são inferidos nesta tela. A presença de um provedor de payout no resumo também não habilita
           saques: o gate e a homologação do backend continuam prevalecendo.
         </DSCardContent>
@@ -279,14 +281,14 @@ function AdminFinanceiroPage() {
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <MetricCard label="GMV liquidado" value={money(summary.settlements.gmv_cents)} />
+            <MetricCard label="GMV registrado (inclui diretos)" value={money(summary.settlements.gmv_cents)} />
             <MetricCard label="Ganhos motoristas" value={money(summary.settlements.driver_earnings_cents)} />
             <MetricCard label="Receita APOIS" value={money(summary.settlements.platform_revenue_cents)} emphasis />
             <MetricCard label="Taxas de provedor" value={money(summary.settlements.provider_fees_cents)} />
             <MetricCard label="Estornos" value={money(summary.settlements.refunds_cents)} />
             <MetricCard label="Saques pendentes" value={money(summary.withdrawals.pending_cents)} />
             <MetricCard label="Saques pagos" value={money(summary.withdrawals.paid_cents)} />
-            <MetricCard label="Settlements liquidados" value={String(safeCount(summary.settlements.settled_count))} />
+            <MetricCard label="Registros financeiros concluídos" value={String(safeCount(summary.settlements.settled_count))} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -331,12 +333,13 @@ function AdminFinanceiroPage() {
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
                             <span className="max-w-full break-all font-mono text-primary">{rideId.slice(0, 12)}</span>
                             <DSBadge>{status.replace(/_/g, " ")}</DSBadge>
-                            <DSBadge variant="muted">{paymentMethod.replace(/_/g, " ")}</DSBadge>
+                            <DSBadge variant="muted">{paymentMethod === "pix_direct" ? "Pix direto ao motorista" : paymentMethod.replace(/_/g, " ")}</DSBadge>
                             {date ? <time className="ml-auto shrink-0 text-xs text-muted-foreground" dateTime={date.toISOString()}>{formatDate(date.toISOString())}</time> : null}
                           </div>
+                          {paymentMethod === "pix_direct" && <p className="text-xs text-muted-foreground">{row.payment_status === "confirmed" && row.status === "settled" ? "Recebimento declarado pelo motorista" : "Recebimento não confirmado"} · Sem verificação bancária ou repasse APOIS.</p>}
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                             <MoneyLine label="Passageiro" value={row.passenger_charge_cents} />
-                            <MoneyLine label="Motorista" value={row.driver_earning_cents} />
+                            <MoneyLine label={paymentMethod === "pix_direct" ? "Valor registrado do motorista" : "Motorista"} value={row.driver_earning_cents} />
                             <MoneyLine label="APOIS" value={row.platform_fee_cents} />
                             <MoneyLine label="Provedor" value={row.payment_provider_fee_cents} />
                           </div>
