@@ -6,6 +6,7 @@ import { CheckCircle2, Clock, Inbox, RefreshCw, Search } from "lucide-react";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import { supabase } from "@/integrations/supabase/client";
 import { updateAdminSupportTicket } from "@/lib/adminControlPlane";
+import { completeSupportRows } from "@/lib/adminSupportPagination";
 import {
   DSBadge,
   DSButton,
@@ -108,18 +109,16 @@ function AdminSupportContent() {
     setLoading(true);
     setLoadError(null);
     try {
+      const assurance=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if(assurance.error||assurance.data?.currentLevel!=="aal2")throw Error("mfa_required");
+      const current=()=>requestId===requestRef.current&&navigator.onLine!==false;
       const db = supabase as any;
-      const { data, error } = await db
+      const data=await completeSupportRows<Ticket>((from,to)=>db
         .from("passenger_support_tickets")
-        .select(
-          "id,protocol,passenger_id,ride_id,category,subject,message,status,priority,created_at,updated_at",
-        )
-        .order("created_at", { ascending: false })
-        .limit(500);
-      if (requestId !== requestRef.current) return;
-      if (error) throw error;
-
-      const nextTickets = ((data ?? []) as Ticket[])
+        .select("id,protocol,passenger_id,ride_id,category,subject,message,status,priority,created_at,updated_at",{count:"exact"})
+        .order("created_at",{ascending:false}).order("id",{ascending:true}).range(from,to),current);
+      if(!current())return;
+      const nextTickets = data
         .filter((ticket) => Boolean(cleanText(ticket.id)) && Boolean(cleanText(ticket.passenger_id)))
         .map((ticket) => ({
           ...ticket,
@@ -135,17 +134,21 @@ function AdminSupportContent() {
           created_at: safeDate(ticket.created_at)?.toISOString() ?? "",
           updated_at: safeDate(ticket.updated_at)?.toISOString() ?? "",
         }));
-      setTickets(nextTickets);
-
       const ids = [...new Set(nextTickets.map((ticket) => ticket.passenger_id).filter(Boolean))];
       if (!ids.length) {
         setPassengers([]);
       } else {
-        const result = await db.from("users").select("id,name,email,phone").in("id", ids);
-        if (requestId !== requestRef.current) return;
-        if (result.error) throw result.error;
+        const people:Passenger[]=[];
+        for(let offset=0;offset<ids.length;offset+=100){
+          if(!current())return;
+          const result=await db.from("users").select("id,name,email,phone",{count:"exact"}).in("id",ids.slice(offset,offset+100));
+          if(!current())return;
+          if(result.error)throw result.error;
+          if(result.count!==(result.data??[]).length)throw Error("support_snapshot_incomplete");
+          people.push(...(result.data??[]));
+        }
         setPassengers(
-          ((result.data ?? []) as Passenger[])
+          people
             .filter((passenger) => Boolean(cleanText(passenger.id)))
             .map((passenger) => ({
               ...passenger,
@@ -156,11 +159,12 @@ function AdminSupportContent() {
             })),
         );
       }
+      if(current())setTickets(nextTickets);
     } catch (error) {
       if (requestId !== requestRef.current) return;
       setTickets([]);
       setPassengers([]);
-      setLoadError("Não foi possível carregar a fila de suporte agora. Tente novamente.");
+      setLoadError(error instanceof Error&&error.message==="support_snapshot_incomplete"?"Consulta incompleta ou fila alterada durante a leitura. Os totais não podem ser confirmados. Atualize e tente novamente.":"Não foi possível carregar a fila de suporte agora. Tente novamente.");
       if (import.meta.env.DEV) console.warn("[APOIS Admin] falha ao carregar suporte", error);
     } finally {
       if (requestId === requestRef.current) setLoading(false);
@@ -182,7 +186,15 @@ function AdminSupportContent() {
         { event: "*", schema: "public", table: "passenger_support_tickets" },
         scheduleRefresh,
       )
-      .subscribe();
+      .subscribe(status=>{if(status==="SUBSCRIBED")scheduleRefresh();});
+    const onOffline=()=>{
+      requestRef.current++;
+      if(refreshTimer!=null)window.clearTimeout(refreshTimer);
+      setTickets([]);setPassengers([]);setSelectedCase(null);setLoading(false);
+      setLoadError("Conexão interrompida. Atualize após reconectar.");
+    };
+    window.addEventListener("online",scheduleRefresh);
+    window.addEventListener("offline",onOffline);
     const onVisible = () => {
       if (document.visibilityState === "visible") scheduleRefresh();
     };
@@ -191,6 +203,8 @@ function AdminSupportContent() {
       requestRef.current += 1;
       if (refreshTimer != null) window.clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online",scheduleRefresh);
+      window.removeEventListener("offline",onOffline);
       void supabase.removeChannel(channel);
     };
   }, [canRead]);
@@ -293,7 +307,7 @@ function AdminSupportContent() {
         </select>
       </div>
 
-      {loading ? (
+      {loading && !tickets.length ? (
         <div role="status" aria-live="polite">
           <Loading label="Carregando tickets..." />
         </div>
@@ -434,13 +448,13 @@ function AdminCaseReadRoom({ticketId,ticketStatus}:{ticketId:string;ticketStatus
         const db=supabase as any;
         const scope=await db.rpc("apois_case_access",{_ticket_id:ticketId});
         if(scope.error||scope.data!=="staff")throw Error("case_forbidden");
+        const current=()=>generation.current===request&&navigator.onLine!==false;
         const [timeline,evidence]=await Promise.all([
-          db.from("apois_case_events").select("id,actor_role,kind,visible_to_parties,message,created_at").eq("ticket_id",ticketId).order("created_at",{ascending:true}).limit(200),
-          db.from("apois_case_evidence").select("id,file_name,object_path,uploaded_at").eq("ticket_id",ticketId).order("uploaded_at",{ascending:true}).limit(100)
+          completeSupportRows<CaseEventRow>((from,to)=>db.from("apois_case_events").select("id,actor_role,kind,visible_to_parties,message,created_at",{count:"exact"}).eq("ticket_id",ticketId).order("created_at",{ascending:true}).order("id",{ascending:true}).range(from,to),current),
+          completeSupportRows<CaseEvidenceRow>((from,to)=>db.from("apois_case_evidence").select("id,file_name,object_path,uploaded_at",{count:"exact"}).eq("ticket_id",ticketId).order("uploaded_at",{ascending:true}).order("id",{ascending:true}).range(from,to),current)
         ]);
-        if(timeline.error||evidence.error)throw Error("read_failed");
-        if(generation.current!==request)return;
-        setEvents(timeline.data??[]);setFiles(evidence.data??[]);
+        if(!current())return;
+        setEvents(timeline);setFiles(evidence);
       }catch{if(generation.current===request)setError(true);}
       finally{if(generation.current===request)setLoading(false);}
     })();
@@ -467,7 +481,7 @@ function AdminCaseReadRoom({ticketId,ticketStatus}:{ticketId:string;ticketStatus
     try{
       const assurance=await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       const scope=await (supabase as any).rpc("apois_case_access",{_ticket_id:ticketId});
-      if(!allowed||assurance.error||assurance.data?.currentLevel!=="aal2"||scope.error||scope.data!=="staff"||!file.object_path.startsWith(ticketId+"/"))throw Error("forbidden");
+      if(generation.current!==request||!allowed||assurance.error||assurance.data?.currentLevel!=="aal2"||scope.error||scope.data!=="staff"||!file.object_path.startsWith(ticketId+"/"))throw Error("forbidden");
       const result=await supabase.storage.from("apois-case-evidence").createSignedUrl(file.object_path,60);
       if(result.error||!result.data?.signedUrl)throw Error("signed_url_failed");
       if(generation.current===request)setLinks(old=>({...old,[file.id]:result.data.signedUrl}));
@@ -494,6 +508,6 @@ function AdminCaseReadRoom({ticketId,ticketStatus}:{ticketId:string;ticketStatus
       <DSButton className="min-h-11 w-full" disabled={loading||sending||draft.trim().length<3||(!noteMode&&!["open","in_progress"].includes(ticketStatus))} onClick={()=>void sendEvent()}>{sending?"Registrando…":noteMode?"Registrar nota interna":"Enviar resposta"}</DSButton>
       {sendError?<p role="alert" className="text-sm text-destructive">{sendError}</p>:null}
     </div>
-    <p className="text-xs text-muted-foreground">Consulta limitada aos primeiros 200 eventos e 100 anexos. Respostas e notas seguem as permissões vigentes do servidor.</p>
+    <p className="text-xs text-muted-foreground">Histórico e anexos paginados; consultas incompletas são rejeitadas. Respostas e notas seguem as permissões vigentes do servidor.</p>
   </section>;
 }

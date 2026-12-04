@@ -7,6 +7,7 @@ on:
       - 'src/components/admin/**'
       - 'src/components/AdminGuard.tsx'
       - 'src/lib/adminAccess.ts'
+      - 'src/lib/adminSupportPagination.ts'
       - 'package.json'
       - 'bun.lock'
       - 'tests/admin/**'
@@ -47,6 +48,7 @@ jobs:
           bun install --frozen-lockfile
           node --experimental-strip-types --test scripts/admin-cartography/admin-map-model.test.mjs
           node --test tests/admin/operations-read.test.mjs tests/admin/own-map-integrated.test.mjs
+          node --experimental-strip-types --test tests/admin/support-pagination.test.mjs
           node tests/admin/phase8-contract.mjs
           node scripts/verify-apois-admin-red-brand.mjs
           bun run build
