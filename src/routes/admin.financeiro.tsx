@@ -1,6 +1,7 @@
 import { directSettlementConfirmed } from "@/lib/adminDirectPix";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import { Download, RefreshCw, ReceiptText, Wallet, WalletCards } from "lucide-react";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import {
@@ -16,6 +17,7 @@ import { downloadCsv } from "@/lib/csvExport";
 import { formatDate } from "@/lib/formatters";
 import { getAdminFinanceSummary, type AdminFinanceSummary } from "@/lib/adminFinance";
 import { toast } from "sonner";
+import { financeDateRange } from "@/lib/adminFinanceReadModel";
 
 export const Route = createFileRoute("/admin/financeiro")({
   head: () => ({ meta: [{ title: "Financeiro — Admin APOIS" }] }),
@@ -29,24 +31,6 @@ function validDate(value: unknown) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function rangeFor(preset: Preset, customFrom: string, customTo: string) {
-  const now = new Date();
-  const end = new Date(now);
-  const start = new Date(now);
-  if (preset === "today") start.setHours(0, 0, 0, 0);
-  if (preset === "7d") start.setDate(start.getDate() - 6);
-  if (preset === "30d") start.setDate(start.getDate() - 29);
-  if (preset === "month") {
-    start.setDate(1);
-    start.setHours(0, 0, 0, 0);
-  }
-  if (preset === "custom") {
-    const from = customFrom ? validDate(`${customFrom}T00:00:00`) : null;
-    const to = customTo ? validDate(`${customTo}T23:59:59.999`) : null;
-    return { from: from ?? start, to: to ?? end };
-  }
-  return { from: start, to: end };
-}
 
 function safeCents(value: unknown) {
   const number = Number(value);
@@ -75,6 +59,13 @@ const money = (cents: unknown) =>
   );
 
 function AdminFinanceiroPage() {
+  return <AdminLayout title="Financeiro" description="Settlement, receita APOIS, ganhos do motorista, taxas, estornos e saques — sem misturar conceitos."><FinanceContentGate /></AdminLayout>;
+}
+function FinanceContentGate() {
+  const access=useContext(VerifiedAdminAccessContext);
+  return hasAdminPermission(access,"finance.read") ? <FinanceContent /> : <p role="alert">Acesso financeiro não autorizado.</p>;
+}
+function FinanceContent() {
   const [preset, setPreset] = useState<Preset>("month");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -83,23 +74,18 @@ function AdminFinanceiroPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const requestRef = useRef(0);
 
-  const range = useMemo(
-    () => rangeFor(preset, customFrom, customTo),
-    [preset, customFrom, customTo],
-  );
-  const invalidCustomRange =
-    preset === "custom" &&
-    Boolean(customFrom && customTo) &&
-    range.from.getTime() > range.to.getTime();
+  const invalidCustomRange = preset === "custom" && !financeDateRange(preset,customFrom,customTo,new Date());
 
   async function load() {
-    if (invalidCustomRange) {
+    const requestId = ++requestRef.current;
+    const range=financeDateRange(preset,customFrom,customTo,new Date());
+    if (!range) {
       setSummary(null);
       setLoading(false);
-      setLoadError("A data inicial não pode ser posterior à data final.");
+      setLoadError("Informe as duas datas válidas, com a data inicial anterior ou igual à final.");
       return;
     }
-    const requestId = ++requestRef.current;
+    setSummary(null);
     setLoading(true);
     setLoadError(null);
     try {
@@ -122,7 +108,7 @@ function AdminFinanceiroPage() {
       requestRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range.from.getTime(), range.to.getTime(), invalidCustomRange]);
+  }, [preset, customFrom, customTo]);
 
   useEffect(() => {
     const onVisible = () => {
@@ -131,7 +117,7 @@ function AdminFinanceiroPage() {
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range.from.getTime(), range.to.getTime(), invalidCustomRange]);
+  }, [preset, customFrom, customTo]);
 
   function exportSettlements() {
     if (!summary || loading) return;
@@ -170,11 +156,8 @@ function AdminFinanceiroPage() {
   }
 
   return (
-    <AdminLayout
-      title="Financeiro"
-      description="Settlement, receita APOIS, ganhos do motorista, taxas, estornos e saques — sem misturar conceitos."
-      actions={
-        <div className="flex flex-wrap gap-2">
+    <>
+      <div className="mb-3 flex flex-wrap justify-end gap-2"><div className="flex flex-wrap gap-2">
           <DSButton
             variant="outline"
             size="sm"
@@ -196,9 +179,7 @@ function AdminFinanceiroPage() {
           >
             <Download className="h-4 w-4" aria-hidden="true" /> CSV
           </DSButton>
-        </div>
-      }
-    >
+        </div></div>
       <DSCard className="mb-4 border-primary/20 bg-primary/5">
         <DSCardContent className="p-4 text-sm leading-6 text-muted-foreground">
           A fonte de verdade desta tela é{" "}
@@ -385,7 +366,7 @@ function AdminFinanceiroPage() {
           </div>
         </>
       )}
-    </AdminLayout>
+    </>
   );
 }
 

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import { RefreshCw, Search, Wallet, WalletCards } from "lucide-react";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import { supabase } from "@/integrations/supabase/client";
@@ -13,6 +14,8 @@ import {
   Loading,
 } from "@/design-system";
 import { formatDate } from "@/lib/formatters";
+import { completeSupportRows } from "@/lib/adminSupportPagination";
+import { financeAmount, sumFinanceAmounts } from "@/lib/adminFinanceReadModel";
 
 type Driver = {
   id: string;
@@ -52,8 +55,7 @@ function cleanText(value: unknown, fallback = "") {
 }
 
 function safeMoneyValue(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  return financeAmount(value);
 }
 
 function safeDateValue(value: unknown) {
@@ -92,9 +94,17 @@ function withdrawalLabel(status: string) {
 }
 
 function AdminDriverFinancePage() {
+  return <AdminLayout title="Financeiro motoristas" description="Carteiras e acompanhamento de saques pelos ledgers canônicos"><DriverFinanceContentGate /></AdminLayout>;
+}
+function DriverFinanceContentGate() {
+  const access=useContext(VerifiedAdminAccessContext);
+  return hasAdminPermission(access,"finance.read") ? <DriverFinanceContent /> : <p role="alert">Acesso financeiro não autorizado.</p>;
+}
+function DriverFinanceContent() {
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [wallets, setWallets] = useState<WalletRow[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRow[]>([]);
+  const [pendingTotal,setPendingTotal]=useState<number|null>(null);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -105,26 +115,28 @@ function AdminDriverFinancePage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [driverResult, walletResult, withdrawalResult] = await Promise.all([
-        supabase
-          .from("drivers")
-          .select("id,name,email,phone,city")
-          .order("name", { ascending: true }),
-        supabase.from("driver_wallets").select("driver_id,balance,available_balance,updated_at"),
-        supabase
-          .from("driver_withdrawals")
-          .select(
-            "id,driver_id,amount,status,provider,provider_transfer_id,failure_reason,requested_at,processed_at",
-          )
-          .order("requested_at", { ascending: false })
-          .limit(100),
+      const current=()=>requestId===requestRef.current;
+      const [driverRows,walletRows,withdrawalResult,pendingRows]=await Promise.all([
+        completeSupportRows<Driver>((from,to)=>supabase.from("drivers")
+          .select("id,name,email,phone,city",{count:"exact"}).order("id").range(from,to),current),
+        completeSupportRows<WalletRow&{id:string}>(async(from,to)=>{
+          const page=await supabase.from("driver_wallets").select("driver_id,balance,available_balance,updated_at",{count:"exact"}).order("driver_id").range(from,to);
+          return {...page,data:page.data?.map(row=>({...row,id:row.driver_id}))??null};
+        },current),
+        supabase.from("driver_withdrawals")
+          .select("id,driver_id,amount,status,provider,provider_transfer_id,failure_reason,requested_at,processed_at")
+          .order("requested_at",{ascending:false}).order("id",{ascending:false}).limit(100),
+        completeSupportRows<{id:string;amount:number}>((from,to)=>supabase.from("driver_withdrawals")
+          .select("id,amount",{count:"exact"}).in("status",["pending","approved","processing"]).order("id").range(from,to),current),
       ]);
-      if (requestId !== requestRef.current) return;
-      if (driverResult.error) throw driverResult.error;
-      if (walletResult.error) throw walletResult.error;
-      if (withdrawalResult.error) throw withdrawalResult.error;
+      if (!current()) return;
+      if (withdrawalResult.error || !Array.isArray(withdrawalResult.data)) throw withdrawalResult.error ?? Error("withdrawals_unavailable");
+      const pending=sumFinanceAmounts(pendingRows.map(row=>row.amount));
+      // Validate all balances before showing any total; absent data is not zero.
+      sumFinanceAmounts(walletRows.map(row=>row.balance));
+      sumFinanceAmounts(walletRows.map(row=>row.available_balance));
 
-      const normalizedDrivers = ((driverResult.data ?? []) as Driver[])
+      const normalizedDrivers = driverRows
         .filter((row) => Boolean(cleanText(row.id)))
         .map((row) => ({
           ...row,
@@ -134,7 +146,7 @@ function AdminDriverFinancePage() {
           phone: cleanText(row.phone) || null,
           city: cleanText(row.city) || null,
         }));
-      const normalizedWallets = ((walletResult.data ?? []) as WalletRow[])
+      const normalizedWallets = walletRows
         .filter((row) => Boolean(cleanText(row.driver_id)))
         .map((row) => ({
           ...row,
@@ -160,11 +172,13 @@ function AdminDriverFinancePage() {
       setDrivers(normalizedDrivers);
       setWallets(normalizedWallets);
       setWithdrawals(normalizedWithdrawals);
+      setPendingTotal(pending);
     } catch (error) {
       if (requestId !== requestRef.current) return;
       setDrivers([]);
       setWallets([]);
       setWithdrawals([]);
+      setPendingTotal(null);
       setLoadError("Não foi possível carregar o financeiro dos motoristas agora. Tente novamente.");
       if (import.meta.env.DEV) console.warn("[APOIS Admin] falha no financeiro dos motoristas", error);
     } finally {
@@ -225,21 +239,16 @@ function AdminDriverFinancePage() {
 
   const totals = useMemo(
     () => ({
-      balance: wallets.reduce((sum, row) => sum + safeMoneyValue(row.balance), 0),
-      available: wallets.reduce((sum, row) => sum + safeMoneyValue(row.available_balance), 0),
-      pending: withdrawals
-        .filter((row) => ["pending", "approved", "processing"].includes(normalizeWithdrawalStatus(row.status)))
-        .reduce((sum, row) => sum + safeMoneyValue(row.amount), 0),
+      balance: sumFinanceAmounts(wallets.map(row=>row.balance)),
+      available: sumFinanceAmounts(wallets.map(row=>row.available_balance)),
+      pending: pendingTotal,
     }),
-    [wallets, withdrawals],
+    [wallets, pendingTotal],
   );
 
   return (
-    <AdminLayout
-      title="Financeiro motoristas"
-      description="Carteiras e acompanhamento de saques pelos ledgers canônicos"
-      actions={
-        <DSButton
+    <>
+      <div className="mb-3 flex flex-wrap justify-end gap-2"><DSButton
           variant="outline"
           size="sm"
           onClick={() => void load()}
@@ -252,9 +261,7 @@ function AdminDriverFinancePage() {
             aria-hidden="true"
           />
           {loading ? "Atualizando…" : "Atualizar"}
-        </DSButton>
-      }
-    >
+        </DSButton></div>
       <DSCard className="mb-4 border-primary/20 bg-primary/5">
         <DSCardContent className="p-4 text-sm leading-6 text-muted-foreground">
           Fonte de verdade: <strong>driver_wallets</strong>,{" "}
@@ -266,9 +273,9 @@ function AdminDriverFinancePage() {
       </DSCard>
 
       <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <Metric label="Saldo contábil" value={money(totals.balance)} />
-        <Metric label="Disponível para saque" value={money(totals.available)} />
-        <Metric label="Saques em aberto" value={money(totals.pending)} />
+        <Metric label="Saldo contábil" value={loading || loadError || totals.balance===null ? "—" : money(totals.balance)} />
+        <Metric label="Disponível para saque" value={loading || loadError || totals.available===null ? "—" : money(totals.available)} />
+        <Metric label="Saques em aberto" value={loading || loadError || totals.pending===null ? "—" : money(totals.pending)} />
       </div>
 
       <div className="relative mb-4">
@@ -320,12 +327,12 @@ function AdminDriverFinancePage() {
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Saldo</p>
-                    <p className="break-words font-semibold tabular-nums">{money(wallet?.balance ?? 0)}</p>
+                    <p className="break-words font-semibold tabular-nums">{wallet ? money(wallet.balance) : "—"}</p>
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Disponível</p>
                     <p className="break-words font-semibold tabular-nums text-primary">
-                      {money(wallet?.available_balance ?? 0)}
+                      {wallet ? money(wallet.available_balance) : "—"}
                     </p>
                   </div>
                 </DSCardContent>
@@ -337,9 +344,9 @@ function AdminDriverFinancePage() {
 
       <section className="mt-6" aria-labelledby="recent-withdrawals-title">
         <h2 id="recent-withdrawals-title" className="mb-2 flex items-center gap-2 text-sm font-semibold">
-          <Wallet className="h-4 w-4 text-primary" aria-hidden="true" /> Saques recentes
+          <Wallet className="h-4 w-4 text-primary" aria-hidden="true" /> Saques recentes (até 100)
         </h2>
-        {!loading && withdrawals.length === 0 ? (
+        {loadError ? <p role="alert">Saques indisponíveis.</p> : loading ? <Loading label="Carregando saques..." /> : withdrawals.length === 0 ? (
           <EmptyState
             icon={Wallet}
             title="Nenhum saque registrado"
@@ -397,7 +404,7 @@ function AdminDriverFinancePage() {
           </div>
         )}
       </section>
-    </AdminLayout>
+    </>
   );
 }
 
