@@ -17,10 +17,10 @@ test("calendar periods start at midnight, refresh uses new end time",()=>{
  assert.equal(financeDateRange("custom","2026-12-05","2026-12-04",a),null);
  assert.equal(financeDateRange("custom","2026-12-04","2026-12-04",a).to.getMilliseconds(),999);
 });
-test("wallet amounts remain signed and unknown amounts fail instead of showing zero",()=>{
- assert.equal(sumFinanceAmounts([0.1,0.2,-0.1]),0.2);
- assert.equal(financeAmount("-3.25"),-3.25);
- for(const v of [null,undefined,"",true,NaN,Infinity,"abc",{}])assert.throws(()=>financeAmount(v));
+test("official nonnegative balance contract; invalid values fail rather than show zero",()=>{
+ assert.equal(sumFinanceAmounts([0.1,0.2,0]),0.3);
+ assert.equal(financeAmount("3.25"),3.25);
+ for(const v of [null,undefined,"",true,NaN,Infinity,"abc",{},-1,"-3.25"])assert.throws(()=>financeAmount(v));
 });
 test("all pending withdrawals, not just the latest 100",async()=>{
  const rows=Array.from({length:251},(_,i)=>({id:String(i),amount:1.25}));
@@ -33,7 +33,7 @@ test("both finance screens mount queries below verified layout, wallet totals us
  assert.match(main,/<FinanceContentGate \/><\/AdminLayout>/);
  assert.match(wallet,/<DriverFinanceContentGate \/><\/AdminLayout>/);
  for(const s of [main,wallet])assert.match(s,/hasAdminPermission\(access,"finance.read"\)/);
- assert.match(wallet,/\.in\("status",\["pending","approved","processing"\]\)/);
+ assert.match(wallet,/\.in\("status",\["pending","processing"\]\)/);
  assert.match(wallet,/sumFinanceAmounts\(pendingRows.map/);
  assert.match(wallet,/Saques recentes \(até 100\)/);
  assert.match(main,/financeDateRange\(preset,customFrom,customTo,new Date\(\)\)/);

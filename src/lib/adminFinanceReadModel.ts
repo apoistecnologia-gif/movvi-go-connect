@@ -22,12 +22,12 @@ export function financeDateRange(preset:Preset,fromText:string,toText:string,now
  if(preset==="month")from.setDate(1);
  return {from,to};
 }
-// Wallet balances may be signed. Never turn missing or malformed amounts into zero.
+// Official wallet balances are nonnegative. Reject invalid data rather than masking it.
 export function financeAmount(value:unknown):number {
  if(typeof value!=="number" && typeof value!=="string")throw Error("finance_amount_unavailable");
  if(typeof value==="string" && !/^-?\d+(?:\.\d+)?$/.test(value.trim()))throw Error("finance_amount_unavailable");
  const n=Number(value);
- if(!Number.isFinite(n)||!Number.isSafeInteger(Math.round(n*100)))throw Error("finance_amount_unavailable");
+ if(!Number.isFinite(n)||n<0||!Number.isSafeInteger(Math.round(n*100)))throw Error("finance_amount_unavailable");
  return n;
 }
 export function sumFinanceAmounts(values:unknown[]):number {

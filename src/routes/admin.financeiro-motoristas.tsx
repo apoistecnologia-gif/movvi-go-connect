@@ -127,7 +127,7 @@ function DriverFinanceContent() {
           .select("id,driver_id,amount,status,provider,provider_transfer_id,failure_reason,requested_at,processed_at")
           .order("requested_at",{ascending:false}).order("id",{ascending:false}).limit(100),
         completeSupportRows<{id:string;amount:number}>((from,to)=>supabase.from("driver_withdrawals")
-          .select("id,amount",{count:"exact"}).in("status",["pending","approved","processing"]).order("id").range(from,to),current),
+          .select("id,amount",{count:"exact"}).in("status",["pending","processing"]).order("id").range(from,to),current),
       ]);
       if (!current()) return;
       if (withdrawalResult.error || !Array.isArray(withdrawalResult.data)) throw withdrawalResult.error ?? Error("withdrawals_unavailable");
