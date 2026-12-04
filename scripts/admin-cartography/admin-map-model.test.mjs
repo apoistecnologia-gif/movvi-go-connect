@@ -1,0 +1,6 @@
+import test from "node:test";import assert from "node:assert/strict";import {safeMapPoint,recordedRoute,freshPosition} from "./admin-map-model.ts";
+const a={lat:-9.3891,lng:-40.5031},b={lat:-9.4001,lng:-40.5121};
+function encode(points){let lat=0,lng=0,out="";const next=x=>{let n=x<0?-2*x-1:2*x;while(n>=32){out+=String.fromCharCode((n%32)+95);n=Math.floor(n/32);}out+=String.fromCharCode(n+63);};for(const p of points){const la=Math.round(p.lat*1e5),lo=Math.round(p.lng*1e5);next(la-lat);next(lo-lng);lat=la;lng=lo;}return out;}
+test("coordinates",()=>{assert.equal(safeMapPoint(null,null),null);assert.equal(safeMapPoint("0","0"),null);assert.equal(safeMapPoint(0,0),null);assert.deepEqual(safeMapPoint(a.lat,a.lng),a);});
+test("recorded geometry only",()=>{const p=encode([a,b]);assert.deepEqual(recordedRoute(p,a,b),[a,b]);for(const v of [null,"",p.slice(0,-1),p+"!"])assert.deepEqual(recordedRoute(v,a,b),[]);assert.deepEqual(recordedRoute(p,b,a),[]);assert.deepEqual(recordedRoute(p,null,b),[]);});
+test("stale, future and missing GPS rejected",()=>{const now=Date.parse("2026-12-04T20:00:00Z");assert.equal(freshPosition("2026-12-04T19:59:00Z",now),true);for(const stamp of [null,"bad","2026-12-04T19:58:59Z","2026-12-04T20:00:01Z"])assert.equal(freshPosition(stamp,now),false);});
