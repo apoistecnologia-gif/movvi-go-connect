@@ -10,10 +10,10 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import { Marker } from "@react-google-maps/api";
+import { AdminOwnMap, type RegionalMarker } from "@/components/admin/maps/AdminOwnMap";
+import { safeMapPoint, recordedRoute } from "@/components/admin/maps/admin-map-model";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import { supabase } from "@/integrations/supabase/client";
-import { MovviMap } from "@/components/MovviMap";
 import {
   Caption,
   DSButton,
@@ -28,7 +28,6 @@ import {
 import { formatDate } from "@/lib/formatters";
 import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import { updateAdminSosAlert } from "@/lib/adminControlPlane";
-import { APOIS_ADMIN_MAP } from "@/lib/adminVisual";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/admin/operacoes")({
@@ -61,6 +60,11 @@ type Ride = {
   driver_name: string | null;
   origin_name: string | null;
   destination_name: string | null;
+  origin_lat: number | null;
+  origin_lng: number | null;
+  destination_lat: number | null;
+  destination_lng: number | null;
+  encoded_polyline: string | null;
   payment_method: string | null;
   created_at: string;
   accepted_at: string | null;
@@ -159,6 +163,7 @@ function OpsCenterContent() {
   const [passengers, setPassengers] = useState<Map<string, Passenger>>(new Map());
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [selectedRideId,setSelectedRideId]=useState<string|null>(null);
   const [busyAlert, setBusyAlert] = useState<string | null>(null);
   const [lastSuccess,setLastSuccess]=useState<number|null>(null);
   const [clock,setClock]=useState(()=>Date.now());
@@ -187,7 +192,7 @@ function OpsCenterContent() {
         db
           .from("rides")
           .select(
-            "id,status,category,passenger_id,driver_id,driver_name,origin_name,destination_name,payment_method,created_at,accepted_at,driver_arrived_at,started_at,completed_at", {count:"exact"},
+            "id,status,category,passenger_id,driver_id,driver_name,origin_name,destination_name,origin_lat,origin_lng,destination_lat,destination_lng,encoded_polyline,payment_method,created_at,accepted_at,driver_arrived_at,started_at,completed_at", {count:"exact"},
           )
           .in("status", ACTIVE_RIDE_STATUSES)
           .order("created_at", { ascending: false }),
@@ -398,14 +403,14 @@ function OpsCenterContent() {
     [passengers, rides, term],
   );
 
-  const mapCenter = useMemo(() => {
-    const alert = sos.find((item) => safeCoordinate(item.lat, item.lng));
-    const alertCoordinate = alert ? safeCoordinate(alert.lat, alert.lng) : null;
-    if (alertCoordinate) return alertCoordinate;
-    const driver = onlineDrivers.find(recentGps);
-    return driver ? safeCoordinate(driver.current_lat, driver.current_lng) : null;
-  }, [onlineDrivers, sos, snapshotCurrent, clock]);
-
+  const selectedRide=snapshotCurrent?filteredRides.find(ride=>ride.id===selectedRideId):undefined;
+  const pickup=selectedRide?safeMapPoint(selectedRide.origin_lat,selectedRide.origin_lng):null;
+  const destination=selectedRide?safeMapPoint(selectedRide.destination_lat,selectedRide.destination_lng):null;
+  const recorded=selectedRide?recordedRoute(selectedRide.encoded_polyline,pickup,destination):[];
+  const mapMarkers:RegionalMarker[]=[];
+  if(pickup)mapMarkers.push({...pickup,kind:"pickup"});if(destination)mapMarkers.push({...destination,kind:"destination"});
+  if(snapshotCurrent){for(const driver of onlineDrivers.filter(recentGps)){const p=safeCoordinate(driver.current_lat,driver.current_lng);if(p)mapMarkers.push({...p,kind:busyDriverIds.has(driver.id)?"driver":"nearby",online:true});}
+   for(const alert of sos){const p=safeCoordinate(alert.lat,alert.lng);if(p)mapMarkers.push({...p,kind:"demand"});}}
   function getSosActor(alert: Sos): SosActor {
     if (alert.driver_id) {
       const driver = sosDrivers.get(alert.driver_id) ?? null;
@@ -515,50 +520,7 @@ function OpsCenterContent() {
         <DSCard className="overflow-hidden">
           <DSCardContent className="p-0">
             <div className="h-[clamp(320px,55vh,520px)] min-h-[320px] w-full min-w-0">
-              <MovviMap center={mapCenter}>
-                {typeof window !== "undefined" && (window as any).google?.maps
-                  ? onlineDrivers.filter(recentGps).map((driver) => {
-                      const coordinate = safeCoordinate(driver.current_lat, driver.current_lng);
-                      if (!coordinate) return null;
-                      return (
-                        <Marker
-                          key={`driver-${driver.id}`}
-                          position={coordinate}
-                          title={driver.name ?? "Motorista APOIS"}
-                          icon={{
-                            path: (window as any).google.maps.SymbolPath.CIRCLE,
-                            scale: 8,
-                            fillColor: busyDriverIds.has(driver.id) ? APOIS_ADMIN_MAP.goldStrong : APOIS_ADMIN_MAP.gold,
-                            fillOpacity: 1,
-                            strokeColor: APOIS_ADMIN_MAP.black,
-                            strokeWeight: 2,
-                          }}
-                        />
-                      );
-                    })
-                  : null}
-                {typeof window !== "undefined" && (window as any).google?.maps
-                  ? sos.map((alert) => {
-                      const coordinate = safeCoordinate(alert.lat, alert.lng);
-                      if (!coordinate) return null;
-                      return (
-                        <Marker
-                          key={`sos-${alert.id}`}
-                          position={coordinate}
-                          title="SOS APOIS"
-                          icon={{
-                            path: (window as any).google.maps.SymbolPath.CIRCLE,
-                            scale: 10,
-                            fillColor: APOIS_ADMIN_MAP.danger,
-                            fillOpacity: 1,
-                            strokeColor: APOIS_ADMIN_MAP.white,
-                            strokeWeight: 3,
-                          }}
-                        />
-                      );
-                    })
-                  : null}
-              </MovviMap>
+              <AdminOwnMap markers={mapMarkers} route={recorded} focusKey={selectedRide?.id??"overview"}/>
             </div>
           </DSCardContent>
         </DSCard>
@@ -597,6 +559,7 @@ function OpsCenterContent() {
                       </div>
                       <p className="break-words text-sm font-semibold">{passenger?.name ?? "Passageiro"} · {ride.category ?? "Categoria não informada"}</p>
                       <p className="break-words text-sm text-muted-foreground">{ride.origin_name ?? "Origem não informada"} → {ride.destination_name ?? "Destino não informado"}</p>
+                      <DSButton variant="outline" size="sm" disabled={!snapshotCurrent} onClick={()=>setSelectedRideId(selectedRideId===ride.id?null:ride.id)}>{selectedRideId===ride.id?"Visão geral":"Ver pontos e trajeto registrado"}</DSButton>
                       <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
                         <span className="break-words">Motorista: {ride.driver_name ?? "Ainda não atribuído"}</span>
                         <span>Pagamento: {ride.payment_method ?? "Não informado"}</span>

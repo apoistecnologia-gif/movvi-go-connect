@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Marker } from "@react-google-maps/api";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AdminOwnMap, type RegionalMarker } from "@/components/admin/maps/AdminOwnMap";
+import { freshPosition, safeMapPoint, recordedRoute } from "@/components/admin/maps/admin-map-model";
+import { VerifiedAdminAccessContext, hasAdminPermission } from "@/lib/adminAccess";
 import { MapPin, Radio, RefreshCw } from "lucide-react";
 import { AdminLayout } from "@/components/admin/AdminLayout";
-import { MovviMap } from "@/components/MovviMap";
 import { supabase } from "@/integrations/supabase/client";
-import { APOIS_ADMIN_MAP } from "@/lib/adminVisual";
 import { DSBadge, DSButton, DSCard, DSCardContent, EmptyState, Loading } from "@/design-system";
 
 type DriverPresence = {
@@ -26,8 +26,11 @@ type ActiveRide = {
   status: string;
   origin_name: string;
   destination_name: string;
-  driver_latitude: number | null;
-  driver_longitude: number | null;
+  origin_lat: number | null;
+  origin_lng: number | null;
+  destination_lat: number | null;
+  destination_lng: number | null;
+  encoded_polyline: string | null;
 };
 
 export const Route = createFileRoute("/admin/mapa")({
@@ -48,8 +51,9 @@ function cleanText(value: unknown, fallback = "") {
 }
 
 function validCoordinate(lat: unknown, lng: unknown) {
-  const latitude = Number(lat);
-  const longitude = Number(lng);
+  if (typeof lat !== "number" || typeof lng !== "number") return false;
+  const latitude = lat;
+  const longitude = lng;
   return (
     Number.isFinite(latitude) &&
     Number.isFinite(longitude) &&
@@ -76,6 +80,19 @@ function rideStatusLabel(value: unknown) {
 }
 
 function AdminLiveMapPage() {
+  return <AdminLayout title="Mapa ao vivo" description="Presença e corridas ativas a partir das entidades canônicas"><AdminLiveMapContent /></AdminLayout>;
+}
+
+function AdminLiveMapContent() {
+  const access = useContext(VerifiedAdminAccessContext);
+  const canRead = hasAdminPermission(access, "operations.read");
+  const [clock,setClock] = useState(() => Date.now());
+  const [snapshotAt,setSnapshotAt] = useState<number|null>(null);
+  const [network,setNetwork] = useState(() => typeof navigator !== "undefined" && navigator.onLine);
+  const [selectedRideId,setSelectedRideId] = useState("");
+  const [search,setSearch] = useState("");
+  const live = useRef(false);
+  const inFlight = useRef(false);
   const [drivers, setDrivers] = useState<DriverPresence[]>([]);
   const [rides, setRides] = useState<ActiveRide[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,6 +101,8 @@ function AdminLiveMapPage() {
   const refreshTimerRef = useRef<number | null>(null);
 
   async function load() {
+    if (!canRead || !live.current || inFlight.current || !navigator.onLine) return;
+    inFlight.current = true;
     const requestId = ++requestRef.current;
     setLoading(true);
     setLoadError(null);
@@ -92,7 +111,7 @@ function AdminLiveMapPage() {
         supabase
           .from("drivers")
           .select(
-            "id,name,category,current_lat,current_lng,current_heading,last_location_at,is_online,approval_status",
+            "id,name,category,current_lat,current_lng,current_heading,last_location_at,is_online,approval_status", {count:"exact"},
           )
           .eq("is_online", true)
           .not("current_lat", "is", null)
@@ -101,7 +120,7 @@ function AdminLiveMapPage() {
         supabase
           .from("rides")
           .select(
-            "id,driver_id,status,origin_name,destination_name,driver_latitude,driver_longitude",
+            "id,driver_id,status,origin_name,destination_name,origin_lat,origin_lng,destination_lat,destination_lng,encoded_polyline", {count:"exact"},
           )
           .in("status", ACTIVE_STATUSES as never[])
           .limit(500),
@@ -109,6 +128,7 @@ function AdminLiveMapPage() {
       if (requestId !== requestRef.current) return;
       if (driverResult.error) throw driverResult.error;
       if (rideResult.error) throw rideResult.error;
+      for (const result of [driverResult,rideResult]) if(typeof result.count!=="number" || result.count!==(result.data??[]).length) throw new Error("map_snapshot_incomplete");
 
       const nextDrivers = ((driverResult.data ?? []) as DriverPresence[])
         .filter((row) => cleanText(row.id) && row.is_online === true && validCoordinate(row.current_lat, row.current_lng))
@@ -119,7 +139,7 @@ function AdminLiveMapPage() {
           category: cleanText(row.category) || null,
           current_lat: Number(row.current_lat),
           current_lng: Number(row.current_lng),
-          current_heading: Number.isFinite(Number(row.current_heading))
+          current_heading: typeof row.current_heading === "number" && Number.isFinite(row.current_heading)
             ? ((Number(row.current_heading) % 360) + 360) % 360
             : null,
           last_location_at: validDate(row.last_location_at)?.toISOString() ?? null,
@@ -134,25 +154,26 @@ function AdminLiveMapPage() {
           status: cleanText(row.status),
           origin_name: cleanText(row.origin_name, "Origem não informada"),
           destination_name: cleanText(row.destination_name, "Destino não informado"),
-          driver_latitude: validCoordinate(row.driver_latitude, row.driver_longitude) ? Number(row.driver_latitude) : null,
-          driver_longitude: validCoordinate(row.driver_latitude, row.driver_longitude) ? Number(row.driver_longitude) : null,
+
         }));
 
       setDrivers(nextDrivers);
       setRides(nextRides);
+      const now = Date.now();setSnapshotAt(now);setClock(now);
     } catch (error) {
       if (requestId !== requestRef.current) return;
       setDrivers([]);
-      setRides([]);
+      setRides([]);setSnapshotAt(null);
       setLoadError("Não foi possível carregar o mapa operacional agora. Tente novamente.");
       if (import.meta.env.DEV) console.warn("[APOIS Admin] falha no mapa operacional", error);
     } finally {
-      if (requestId === requestRef.current) setLoading(false);
+      if (requestId === requestRef.current) { inFlight.current=false; setLoading(false); }
     }
   }
 
   useEffect(() => {
-    void load();
+    if (!canRead) {setDrivers([]);setRides([]);setSnapshotAt(null);setLoading(false);return;}
+    live.current=true;void load();
     const scheduleRefresh = () => {
       if (refreshTimerRef.current != null) window.clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = window.setTimeout(() => void load(), 300);
@@ -165,59 +186,62 @@ function AdminLiveMapPage() {
         scheduleRefresh,
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "rides" }, scheduleRefresh)
-      .subscribe();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") scheduleRefresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
+      .subscribe(status => { if (status === "SUBSCRIBED") scheduleRefresh(); });
+    const connection = () => { setClock(Date.now());setNetwork(navigator.onLine);if(navigator.onLine&&document.visibilityState==="visible")scheduleRefresh(); };
+    const timer=window.setInterval(connection,15000);
+    document.addEventListener("visibilitychange",connection);
+    window.addEventListener("online",connection);window.addEventListener("offline",connection);
     return () => {
-      requestRef.current += 1;
+      live.current=false;inFlight.current=false;requestRef.current += 1;
       if (refreshTimerRef.current != null) window.clearTimeout(refreshTimerRef.current);
-      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);document.removeEventListener("visibilitychange", connection);
+      window.removeEventListener("online",connection);window.removeEventListener("offline",connection);
       void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [canRead]);
 
-  const center = useMemo(() => {
-    const driver = drivers.find((row) => validCoordinate(row.current_lat, row.current_lng));
-    if (driver) return { lat: Number(driver.current_lat), lng: Number(driver.current_lng) };
-    const ride = rides.find((row) => validCoordinate(row.driver_latitude, row.driver_longitude));
-    return ride ? { lat: Number(ride.driver_latitude), lng: Number(ride.driver_longitude) } : null;
-  }, [drivers, rides]);
-
+  const snapshotCurrent=canRead&&network&&!loadError&&snapshotAt!==null&&clock>=snapshotAt&&clock-snapshotAt<=45000;
+  const recentDrivers = snapshotCurrent ? drivers.filter(row=>freshPosition(row.last_location_at,clock)) : [];
+  const currentRides = snapshotCurrent ? rides : [];
+  const filteredDrivers = recentDrivers.filter(row=>[row.name,row.category,row.id].some(v=>String(v??"").toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"))));
+  /* No ride driver_latitude fallback: the ride snapshot has no verified GPS timestamp. */
+  const selectedRide = currentRides.find(row=>row.id===selectedRideId);
+  const pickup=selectedRide?safeMapPoint(selectedRide.origin_lat,selectedRide.origin_lng):null;
+  const destination=selectedRide?safeMapPoint(selectedRide.destination_lat,selectedRide.destination_lng):null;
+  const geometry=selectedRide?recordedRoute(selectedRide.encoded_polyline,pickup,destination):[];
   const activeByDriver = useMemo(() => {
     const map = new Map<string, ActiveRide>();
-    for (const ride of rides) if (ride.driver_id) map.set(ride.driver_id, ride);
+    if(snapshotCurrent)for (const ride of rides) if (ride.driver_id) map.set(ride.driver_id, ride);
     return map;
-  }, [rides]);
+  }, [rides,snapshotCurrent]);
 
-  const visibleDrivers = drivers.slice(0, 50);
+  const visibleDrivers = filteredDrivers.slice(0, 50);
+  const markers:RegionalMarker[]=[];
+  if(pickup)markers.push({...pickup,kind:"pickup"});if(destination)markers.push({...destination,kind:"destination"});
+  for(const driver of filteredDrivers){const point=safeMapPoint(driver.current_lat,driver.current_lng);if(point)markers.push({...point,kind:activeByDriver.has(driver.id)?"driver":"nearby",online:true});}
+  if(!canRead)return <p role="alert">Módulo não autorizado.</p>;
 
   return (
-    <AdminLayout
-      title="Mapa ao vivo"
-      description="Presença do motorista e corridas ativas a partir das entidades canônicas"
-      actions={
-        <DSButton
-          variant="outline"
-          size="sm"
-          onClick={() => void load()}
-          disabled={loading}
-          className="min-h-11 gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          aria-busy={loading}
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin motion-reduce:animate-none" : ""}`} aria-hidden="true" />
-          {loading ? "Atualizando…" : "Atualizar"}
+    <div>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <DSButton variant="outline" size="sm" onClick={()=>void load()} disabled={loading||!network} className="min-h-11 gap-2" aria-busy={loading}>
+          <RefreshCw className={`h-4 w-4 ${loading?"animate-spin motion-reduce:animate-none":""}`} aria-hidden="true"/>
+          {loading?"Atualizando…":"Atualizar"}
         </DSButton>
-      }
-    >
+        <label className="grid gap-1 text-sm">Filtrar motoristas<input className="min-h-11 rounded border bg-background px-3" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nome ou categoria"/></label>
+        <label className="grid gap-1 text-sm">Corrida ativa<select className="min-h-11 max-w-full rounded border bg-background px-3" value={selectedRideId} onChange={e=>setSelectedRideId(e.target.value)}>
+          <option value="">Visão geral</option>
+          {currentRides.map(ride=><option key={ride.id} value={ride.id}>{ride.origin_name} → {ride.destination_name}</option>)}
+        </select></label>
+      </div>
+      {!snapshotCurrent&&!loading&&!loadError?<p role="status" className="mb-3 text-sm text-muted-foreground">Posições temporariamente indisponíveis ou desatualizadas. Aguarde a reconexão.</p>:null}
       <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <Metric label="Motoristas online com GPS" value={drivers.length} />
-        <Metric label="Corridas ativas" value={rides.length} />
-        <Metric label="Motoristas em corrida" value={activeByDriver.size} />
+        <Metric label="Online com GPS recente" value={recentDrivers.length} known={snapshotCurrent} />
+        <Metric label="Corridas ativas" value={currentRides.length} known={snapshotCurrent} />
+        <Metric label="Motoristas em corrida" value={activeByDriver.size} known={snapshotCurrent} />
       </div>
 
-      {loading ? (
+      {loading && !snapshotCurrent ? (
         <div aria-live="polite"><Loading label="Carregando posições..." /></div>
       ) : loadError ? (
         <DSCard className="border-destructive/30 bg-destructive/5">
@@ -228,52 +252,27 @@ function AdminLiveMapPage() {
             </DSButton>
           </DSCardContent>
         </DSCard>
-      ) : !center ? (
+      ) : !markers.length ? (
         <EmptyState
           icon={MapPin}
           title="Sem posição disponível"
-          description="Nenhum motorista online ou corrida ativa possui coordenadas válidas agora."
+          description="Nenhum ponto recente, selecionado ou dentro da cobertura visual comprovada."
         />
       ) : (
         <DSCard className="min-w-0 overflow-hidden">
           <DSCardContent className="p-0">
             <div className="h-[62dvh] min-h-[clamp(280px,45dvh,440px)] w-full min-w-0">
-              <MovviMap center={center} missingApiKeyMessage="Google Maps não configurado neste painel. Adicione VITE_APOIS_GOOGLE_MAPS_BROWSER_KEY nas variáveis de ambiente da Vercel e gere uma nova implantação.">
-                {drivers.map((driver) => {
-                  if (!validCoordinate(driver.current_lat, driver.current_lng)) return null;
-                  const googleApi =
-                    typeof window !== "undefined"
-                      ? (window as unknown as { google?: typeof google }).google
-                      : undefined;
-                  if (!googleApi?.maps) return null;
-                  const ride = activeByDriver.get(driver.id);
-                  return (
-                    <Marker
-                      key={driver.id}
-                      position={{ lat: Number(driver.current_lat), lng: Number(driver.current_lng) }}
-                      title={`${driver.name || "Motorista"}${ride ? ` — ${rideStatusLabel(ride.status)}` : " — disponível"}`}
-                      icon={{
-                        path: googleApi.maps.SymbolPath.CIRCLE,
-                        scale: ride ? 9 : 7,
-                        fillColor: ride ? APOIS_ADMIN_MAP.goldStrong : APOIS_ADMIN_MAP.gold,
-                        fillOpacity: 1,
-                        strokeColor: APOIS_ADMIN_MAP.black,
-                        strokeWeight: 2,
-                      }}
-                    />
-                  );
-                })}
-              </MovviMap>
+              <AdminOwnMap markers={markers} route={geometry} focusKey={selectedRide?.id??"overview"}/>
             </div>
           </DSCardContent>
         </DSCard>
       )}
 
-      {!loading && !loadError && drivers.length > 0 ? (
+      {snapshotCurrent && filteredDrivers.length > 0 ? (
         <div className="mt-4 space-y-2">
-          {drivers.length > visibleDrivers.length ? (
+          {filteredDrivers.length > visibleDrivers.length ? (
             <p className="text-sm text-muted-foreground" role="status">
-              Exibindo os primeiros {visibleDrivers.length} de {drivers.length} motoristas online.
+              Exibindo os primeiros {visibleDrivers.length} de {filteredDrivers.length} motoristas com GPS recente.
             </p>
           ) : null}
           {visibleDrivers.map((driver) => {
@@ -286,7 +285,7 @@ function AdminLiveMapPage() {
                   <strong className="min-w-0 break-words">{driver.name || driver.id.slice(0, 8)}</strong>
                   <DSBadge variant="primary">Online</DSBadge>
                   <DSBadge variant={ride ? "warning" : "success"}>
-                    {ride ? rideStatusLabel(ride.status) : "Disponível"}
+                    {ride ? rideStatusLabel(ride.status) : "Sem corrida · GPS recente"}
                   </DSBadge>
                   <span className="break-words text-muted-foreground">
                     {driver.category || "Categoria não informada"}
@@ -307,17 +306,17 @@ function AdminLiveMapPage() {
           })}
         </div>
       ) : null}
-    </AdminLayout>
+    </div>
   );
 }
 
-function Metric({ label, value }: { label: string; value: number }) {
+function Metric({ label, value, known }: { label: string; value: number; known:boolean }) {
   const safeValue = Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
   return (
     <DSCard>
       <DSCardContent className="min-w-0 p-4">
         <p className="break-words text-sm text-muted-foreground">{label}</p>
-        <p className="mt-1 break-words text-xl font-bold tabular-nums">{safeValue}</p>
+        <p className="mt-1 break-words text-xl font-bold tabular-nums">{known?safeValue:"—"}</p>
       </DSCardContent>
     </DSCard>
   );

@@ -19,9 +19,9 @@ import {
   ReceiptText,
   RefreshCw,
 } from "lucide-react";
-import { Marker } from "@react-google-maps/api";
+import { AdminOwnMap, type RegionalMarker } from "@/components/admin/maps/AdminOwnMap";
+import { freshPosition } from "@/components/admin/maps/admin-map-model";
 import { AdminLayout } from "@/components/admin/AdminLayout";
-import { MovviMap } from "@/components/MovviMap";
 import { supabase } from "@/integrations/supabase/client";
 import { useRealtimeTable } from "@/hooks/useRealtimeTable";
 import { formatBRL, formatNumber, formatDate } from "@/lib/formatters";
@@ -53,6 +53,7 @@ interface OnlineDriver {
   name: string | null;
   current_lat: number | null;
   current_lng: number | null;
+  last_location_at: string | null;
 }
 
 interface RecentRide {
@@ -157,6 +158,7 @@ function AdminDashboardContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [clock,setClock]=useState(()=>Date.now());const [snapshotAt,setSnapshotAt]=useState<number|null>(null);const [network,setNetwork]=useState(()=>typeof navigator!=="undefined"&&navigator.onLine);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestRef = useRef(0);
@@ -185,7 +187,7 @@ function AdminDashboardContent() {
           getAdminDashboardMetrics(),
           db
             .from("drivers")
-            .select("id,name,current_lat,current_lng")
+            .select("id,name,current_lat,current_lng,last_location_at")
             .eq("is_online", true)
             .not("current_lat", "is", null)
             .limit(200),
@@ -208,6 +210,7 @@ function AdminDashboardContent() {
             name: cleanText(driver.name) || null,
             current_lat: Number(driver.current_lat),
             current_lng: Number(driver.current_lng),
+            last_location_at: validDate(driver.last_location_at)?.toISOString()??null,
           }));
 
         const normalizedRecent = ((recentRows.data ?? []) as RecentRide[])
@@ -241,11 +244,11 @@ function AdminDashboardContent() {
             open_support: safeCount(nextMetrics.operations.open_support),
           },
         });
-        setOnline(normalizedOnline);
+        setOnline(normalizedOnline);const now=Date.now();setSnapshotAt(now);setClock(now);
         setRecent(normalizedRecent);
       } catch (caught) {
         if (requestId !== requestRef.current) return;
-        setError("Não foi possível carregar o dashboard agora. Tente novamente.");
+        setError("Não foi possível carregar o dashboard agora. Tente novamente.");setSnapshotAt(null);setOnline([]);
         if (import.meta.env.DEV) console.warn("[APOIS Admin] falha no dashboard", caught);
       } finally {
         if (requestId === requestRef.current) setLoading(false);
@@ -272,13 +275,8 @@ function AdminDashboardContent() {
   useRealtimeTable("sos_alerts", reload);
   useRealtimeTable("passenger_support_tickets", reload);
 
-  const mapCenter = useMemo(() => {
-    const withCoord = online.find((driver) => validCoordinate(driver.current_lat, driver.current_lng));
-    return withCoord
-      ? { lat: Number(withCoord.current_lat), lng: Number(withCoord.current_lng) }
-      : null;
-  }, [online]);
-
+  useEffect(()=>{if(!canRead)return;const sync=()=>{setClock(Date.now());setNetwork(navigator.onLine);};const timer=window.setInterval(sync,15000);window.addEventListener("online",sync);window.addEventListener("offline",sync);return()=>{window.clearInterval(timer);window.removeEventListener("online",sync);window.removeEventListener("offline",sync);};},[canRead]);
+ const mapMarkers:RegionalMarker[]=network&&!error&&snapshotAt!==null&&clock>=snapshotAt&&clock-snapshotAt<=45000?online.filter(d=>freshPosition(d.last_location_at,clock)).map(d=>({lat:d.current_lat!,lng:d.current_lng!,kind:"nearby"})):[];
   if(!canRead)return <p role="alert">Acesso ao dashboard não autorizado.</p>;
   return (
     <>
@@ -327,32 +325,11 @@ function AdminDashboardContent() {
         <DSCard className="min-w-0 overflow-hidden">
           <DSCardHeader className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
             <DSCardTitle className="min-w-0 break-words text-base">Motoristas online no mapa</DSCardTitle>
-            <StatusPill status="online" label={`${online.length} online`} pulse={false} />
+            <StatusPill status="online" label={`${mapMarkers.length} GPS recente`} pulse={false} />
           </DSCardHeader>
           <DSCardContent className="p-0">
             <div className="h-[min(72dvh,720px)] min-h-[420px] w-full min-w-0 sm:min-h-[520px]">
-              <MovviMap center={mapCenter} missingApiKeyMessage="Google Maps não configurado neste painel. Adicione VITE_APOIS_GOOGLE_MAPS_BROWSER_KEY nas variáveis de ambiente da Vercel e gere uma nova implantação.">
-                {online.map((driver) => {
-                  if (!validCoordinate(driver.current_lat, driver.current_lng)) return null;
-                  const googleApi =
-                    typeof window !== "undefined"
-                      ? (window as unknown as { google?: typeof google }).google
-                      : undefined;
-                  if (!googleApi?.maps) return null;
-                  return (
-                    <Marker
-                      key={driver.id}
-                      position={{ lat: Number(driver.current_lat), lng: Number(driver.current_lng) }}
-                      title={driver.name || "Motorista online"}
-                      icon={{
-                        url: "data:image/svg+xml;charset=UTF-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" fill="#C91425" stroke="#FFFFFF" stroke-width="3"/><path d="m13 26 3-10h16l3 10v9h-4v-3H17v3h-4v-9zm6-7-2 7h14l-2-7H19zm0 10a2 2 0 1 0 0 .01zm12 0a2 2 0 1 0 0 .01z" fill="#FFFFFF"/></svg>'),
-                        scaledSize: new googleApi.maps.Size(44, 44),
-                        anchor: new googleApi.maps.Point(22, 22),
-                      }}
-                    />
-                  );
-                })}
-              </MovviMap>
+              <AdminOwnMap markers={mapMarkers}/>
             </div>
           </DSCardContent>
         </DSCard>
