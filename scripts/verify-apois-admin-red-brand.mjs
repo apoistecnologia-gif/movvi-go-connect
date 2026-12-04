@@ -14,7 +14,8 @@ assert(layout.includes("apois-admin-theme") && layout.includes("<AdminGuard>"),"
 assert(sidebar.includes("APOIS_OFFICIAL_RED_LOGO_URL") && sidebar.includes("ADMIN_NAV") && sidebar.includes("loadAdminAccess"),"Official logo and permission-aware navigation retained");
 assert(logo.includes("data:image/png;base64,iVBORw0KGgo"),"Circular official logo remains embedded offline");
 assert(map.includes('gold: "#E51B23"') && map.includes('goldStrong: "#C9141B"'),"Admin Google map markers match current red brand");
-assert(login.includes("signInWithPassword") && login.includes("loadAdminAccess"),"Login and authorization unchanged");
+const guard=read("src/components/AdminGuard.tsx");
+assert(login.includes("signInWithPassword") && login.includes("if (!data.session)") && login.includes('navigate({ to: "/admin/dashboard", replace: true })'),"Login still requires session and hands off to protected dashboard");
 const routes=readdirSync("src/routes").filter((f)=>/^admin\..+\.tsx$/.test(f));
 assert(routes.length>=20,"All existing Admin route modules remain present");
 for(const file of routes){const s=read("src/routes/"+file);assert(s.includes("createFileRoute"),file+" route remains operational");}
@@ -30,7 +31,7 @@ assert(recovery.includes("Se este e-mail estiver cadastrado"), "Recovery does no
 assert(reset.includes("exchangeCodeForSession") && reset.includes('type: "recovery"') && reset.includes("PASSWORD_RECOVERY"), "PKCE, hashed-token and implicit recovery links are supported");
 assert(reset.includes('supabase.auth.updateUser({ password: newPassword })') && reset.includes("supabase.auth.signOut()"), "Recovery changes only the linked user password and clears the session");
 assert(reset.includes('if (status !== "valid" || submitting) return'), "Invalid recovery links cannot submit a password");
-assert(login.includes("loadAdminAccess()"), "Admin permissions remain server-backed and separate from password recovery");
+assert(guard.includes('assurance.currentLevel !== "aal2"') && guard.includes("loadAdminAccess()") && guard.indexOf('assurance.currentLevel !== "aal2"')<guard.indexOf("await loadAdminAccess()"),"Admin permissions are checked server-side only after MFA");
 
 // Regression: no role badge over the circular brand; own admin maps are
 // separated from unchanged legacy mobile Google Maps consumers.
