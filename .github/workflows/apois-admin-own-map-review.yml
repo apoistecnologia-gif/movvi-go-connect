@@ -44,6 +44,6 @@ jobs:
           cd admin-cartography-review-workspace
           bun install --lockfile-only --ignore-scripts
           bun install --frozen-lockfile
-          bun run typecheck
           bun run build
+          bun run typecheck
           echo ADMIN_OWN_MAP_COMPOSITION_QA_NO_DEPLOY_NO_PRODUCTION_LOCK_CHANGE
