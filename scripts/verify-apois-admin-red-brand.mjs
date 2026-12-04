@@ -32,13 +32,16 @@ assert(reset.includes('supabase.auth.updateUser({ password: newPassword })') && 
 assert(reset.includes('if (status !== "valid" || submitting) return'), "Invalid recovery links cannot submit a password");
 assert(login.includes("loadAdminAccess()"), "Admin permissions remain server-backed and separate from password recovery");
 
-// Regression: no role badge over the circular brand; all Admin map surfaces
-// diagnose the missing Maps browser key without changing driver/client behavior.
+// Regression: no role badge over the circular brand; own admin maps are
+// separated from unchanged legacy mobile Google Maps consumers.
 const mapComponent = read("src/components/MovviMap.tsx");
 const dashboard = read("src/routes/admin.dashboard.tsx");
 const liveMap = read("src/routes/admin.mapa.tsx");
 assert(!sidebar.includes('className="absolute right-3 top-3') && sidebar.includes('className="mt-4 inline-flex'), "Administrator role badge sits below the logo and cannot overlap it");
 assert(sidebar.includes("SidebarBrand />") && sidebar.includes('cleanLabel(access?.role, "Admin")'), "Official logo, role badge and RBAC role remain present");
 assert(mapComponent.includes("missingApiKeyMessage?: string") && mapComponent.includes('missingApiKeyMessage ??'), "Optional Admin-only Google Maps configuration diagnosis is supported");
-assert(dashboard.includes("missingApiKeyMessage=") && liveMap.includes("missingApiKeyMessage="), "Dashboard and live map explain missing Google Maps browser configuration");
+const operations = read("src/routes/admin.operacoes.tsx");
+const own = read("src/components/admin/maps/AdminOwnMap.tsx");
+for (const page of [dashboard,liveMap,operations]) assert(page.includes("AdminOwnMap") && !page.includes("MovviMap"),"Admin route uses own map without legacy fallback");
+assert(own.includes("if(!adminMapsEnabled())") && own.includes("Nenhum serviço externo será acionado"),"Own map is fail-closed when gateway disabled");
 assert(mapComponent.includes('if (!GOOGLE_MAPS_API_KEY)') && mapComponent.includes("useJsApiLoader"), "Maps still uses the original Google API and fails closed when no key is set");

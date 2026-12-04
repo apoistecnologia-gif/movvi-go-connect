@@ -121,7 +121,8 @@ includes(reportsRoute, "access?.permissions", "Report permission context");
 excludes(reportsRoute, 'from("subscriptions")', "Legacy subscriptions report");
 
 // Operations readers may inspect the control center but mutations require operations.manage.
-includes(operationsRoute, 'permissions.includes("operations.manage")', "Operations mutation RBAC");
+includes(operationsRoute, 'hasAdminPermission(access,"operations.manage")', "Operations mutation RBAC");
+includes(operationsRoute, "if (!canRead||!canManage)", "SOS permission guard");
 includes(operationsRoute, "Somente leitura", "Operations read-only state");
 includes(operationsRoute, "updateAdminSosAlert", "Canonical SOS mutation");
 
@@ -168,16 +169,19 @@ includes(sidebar, "permission: \"drivers.read\"", "Driver nav permission");
 includes(sidebar, "permissionSet.has(item.permission)", "Permission filtered navigation");
 includes(sidebar, "APOIS", "APOIS Admin brand");
 
-// Phase 8 rebrand is scoped and literal Google Maps colors use APOIS black/gold.
+// Current HML red brand and own-map migration; legacy non-admin consumers unchanged.
 includes(layout, 'import "@/apois-admin-theme.css"', "Admin theme import");
 includes(layout, "apois-admin-theme", "Admin theme scope");
 includes(login, "apois-admin-theme", "Admin login theme scope");
-includes(theme, "--primary:", "Admin gold semantic primary");
+includes(theme, "--primary:", "Admin semantic primary");
 excludes(theme, "#8DD92B", "Legacy MOVVI green in Admin theme");
-includes(adminVisual, '#E2B544', "Literal Admin gold map token");
-includes(dashboard, "APOIS_ADMIN_MAP.gold", "Dashboard gold map marker");
-includes(liveMapRoute, "APOIS_ADMIN_MAP.gold", "Live map gold marker");
-includes(operationsRoute, "APOIS_ADMIN_MAP.gold", "Operations gold marker");
+includes(adminVisual, '#E51B23', "Literal Admin red token for remaining legacy consumers");
+for(const source of [dashboard,liveMapRoute,operationsRoute]){
+ includes(source,"AdminOwnMap","Own admin map renderer");
+ excludes(source,"MovviMap","No legacy fallback on migrated admin route");
+ excludes(source,"@react-google-maps","No Google map import on migrated admin route");
+}
+includes(sidebar,'to: "/admin/mapa", label: "Mapa ao vivo", icon: MapPin, permission: "operations.read"',"Map route keeps existing operations read permission");
 excludes(dashboard, "greenPrimary", "Legacy green dashboard marker");
 excludes(liveMapRoute, "greenPrimary", "Legacy green live-map marker");
 excludes(operationsRoute, "greenPrimary", "Legacy green operations marker");

@@ -3,3 +3,6 @@ Review-only; not imported by deployed Admin or normal branch routes. Disposable 
 
 ## Integration gate 04/12
 The HML workflow validates the exact source revision and regenerates the real Bun lockfile in isolation, then applies only the tested patch in a separate job using fast-forward push and a HEAD check. Includes admin.mapa with operations.read, GPS freshness and no synthetic route; the legacy route remains blocked by AdminGuard until a separate menu/authorization decision. Flag remains false. No deploy or live credentials.
+
+## After integration b5b2733
+Normal HML source is authoritative now; the overlay is historical and must not be reapplied. CI validates frozen committed bun.lock, the integrated routes and guards directly, with no write permission. Map menu reuses operations.read; tile feature remains off pending activation. No new database privileges.

@@ -95,7 +95,7 @@ function AdminLiveMapContent() {
   const inFlight = useRef(false);
   const [drivers, setDrivers] = useState<DriverPresence[]>([]);
   const [rides, setRides] = useState<ActiveRide[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => typeof navigator !== "undefined" && navigator.onLine);
   const [loadError, setLoadError] = useState<string | null>(null);
   const requestRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
@@ -187,7 +187,7 @@ function AdminLiveMapContent() {
       )
       .on("postgres_changes", { event: "*", schema: "public", table: "rides" }, scheduleRefresh)
       .subscribe(status => { if (status === "SUBSCRIBED") scheduleRefresh(); });
-    const connection = () => { setClock(Date.now());setNetwork(navigator.onLine);if(navigator.onLine&&document.visibilityState==="visible")scheduleRefresh(); };
+    const connection = () => { setClock(Date.now());setNetwork(navigator.onLine);if(!navigator.onLine){requestRef.current+=1;inFlight.current=false;setSnapshotAt(null);setLoading(false);return;}if(document.visibilityState==="visible")scheduleRefresh(); };
     const timer=window.setInterval(connection,15000);
     document.addEventListener("visibilitychange",connection);
     window.addEventListener("online",connection);window.addEventListener("offline",connection);
