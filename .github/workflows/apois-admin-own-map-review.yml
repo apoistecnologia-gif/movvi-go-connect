@@ -1,4 +1,4 @@
-name: HML admin own map disposable composition QA
+name: HML admin own map validated source and lock integration
 on:
   push:
     branches: [hml/admin-navigation-20261203]
@@ -7,6 +7,9 @@ on:
       - '.github/workflows/apois-admin-own-map-review.yml'
 permissions:
   contents: read
+concurrency:
+  group: admin-own-map-integration-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   review:
     if: github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.ref == 'refs/heads/hml/admin-navigation-20261203'
@@ -19,11 +22,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: candidate
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: b092f457a31513231f31dbb7d1b7a4571b41e1c4
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: admin-cartography-review-workspace
       - uses: actions/setup-node@v4
@@ -32,13 +36,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
-      - name: Test and compile disposable overlay
+      - name: Test and compile the exact official sources with lockfile
         run: |
           set -euo pipefail
           for host in tbbzkrfupmqdywnzgnms.supabase.co ptgkwyyolrdgnqketkjj.supabase.co cartografia-hml.apoisbrasil.com.br maps.googleapis.com; do
             printf '127.0.0.1 %s\n::1 %s\n' "$host" "$host" | sudo tee -a /etc/hosts >/dev/null
           done
-          test "$(git -C admin-cartography-review-workspace rev-parse HEAD)" = b092f457a31513231f31dbb7d1b7a4571b41e1c4
+          test "$(git -C admin-cartography-review-workspace rev-parse HEAD)" = "$GITHUB_SHA"
           node --experimental-strip-types --test candidate/scripts/admin-cartography/admin-map-model.test.mjs
           node candidate/scripts/admin-cartography/apply-candidate.mjs admin-cartography-review-workspace
           cd admin-cartography-review-workspace
@@ -46,4 +50,53 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           bun run typecheck
-          echo ADMIN_OWN_MAP_COMPOSITION_QA_NO_DEPLOY_NO_PRODUCTION_LOCK_CHANGE
+          node --test tests/admin/operations-read.test.mjs
+          for page in admin.mapa admin.dashboard admin.operacoes; do
+            grep -Fq 'AdminOwnMap' "src/routes/$page.tsx"
+            if grep -Eq 'MovviMap|@react-google-maps' "src/routes/$page.tsx"; then exit 1; fi
+          done
+          git add package.json bun.lock src/routes/admin.mapa.tsx src/routes/admin.dashboard.tsx src/routes/admin.operacoes.tsx src/components/admin/maps
+          git diff --cached --binary > "$RUNNER_TEMP/admin-own-map-integrated.patch"
+          test -s "$RUNNER_TEMP/admin-own-map-integrated.patch"
+          echo ADMIN_OWN_MAP_SOURCE_AND_LOCK_QA_NO_DEPLOY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-admin-own-map-integration
+          path: ${{ runner.temp }}/admin-own-map-integrated.patch
+          if-no-files-found: error
+          retention-days: 3
+  integrate:
+    needs: review
+    if: github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.ref == 'refs/heads/hml/admin-navigation-20261203'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-admin-own-map-integration
+          path: ${{ runner.temp }}/reviewed
+      - name: Integrate only tested changes, fast-forward only
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/hml/admin-navigation-20261203 | cut -f1)" = "$GITHUB_SHA"
+          git apply --check --index "$RUNNER_TEMP/reviewed/admin-own-map-integrated.patch"
+          git apply --index "$RUNNER_TEMP/reviewed/admin-own-map-integrated.patch"
+          while IFS= read -r path; do
+            case "$path" in
+              package.json|bun.lock|src/routes/admin.mapa.tsx|src/routes/admin.dashboard.tsx|src/routes/admin.operacoes.tsx|src/components/admin/maps/*) ;;
+              *) echo "::error::Unexpected changed path"; exit 1;;
+            esac
+          done < <(git diff --cached --name-only)
+          test -n "$(git diff --cached --name-only)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m '[apois-integrated-qa] integrate validated admin MapLibre routes and reproducible Bun lockfile'
+          git push origin HEAD:refs/heads/hml/admin-navigation-20261203
+          git rev-parse HEAD
+          echo ADMIN_OWN_MAP_INTEGRATED_OFFICIAL_HML_FLAG_DISABLED_NO_DEPLOY
