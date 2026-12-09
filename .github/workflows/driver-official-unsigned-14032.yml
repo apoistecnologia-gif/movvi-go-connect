@@ -1,6 +1,6 @@
 name: Motorista — official unsigned HML 14032 (protected transport)
 # One-off emission of the existing claimed version. No original signature, public plaintext, ledger writes or deployment.
-# Creation of this workflow does not activate it: explicit branch push marker required.
+# BHO220: owner confirmed original client configuration transfer; explicit authorized emission.
 on:
   push:
     branches: [qa/apois-driver-android-emission-20261208]
