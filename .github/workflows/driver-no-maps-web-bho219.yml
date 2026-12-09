@@ -1,0 +1,192 @@
+name: Motorista BHO219 — no Google Maps key web regression
+# One-off protected QA, no official APK or release.
+# No APK, signing, artifact, cache, deployment, raw private logs or production traffic.
+on:
+  push:
+    branches: [qa/apois-driver-android-emission-20261208]
+    paths: [.github/workflows/driver-no-maps-web-bho219.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: apois-public-driver-source-qa
+  cancel-in-progress: false
+jobs:
+  source-qa:
+    if: ${{ github.event.repository.private == false && github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.event.repository.id == 1313860462 && github.ref == 'refs/heads/qa/apois-driver-android-emission-20261208' }}
+    environment: apois-driver-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      APOIS_DRIVER_SOURCE_QA_ONLY: '1'
+      CORRIDAS_VITE_SUPABASE_URL: https://tbbzkrfupmqdywnzgnms.supabase.co
+      CORRIDAS_VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_OFFLINE_BASELINE_QA_DO_NOT_DISTRIBUTE
+      APOIS_DRIVER_NO_GOOGLE_MAPS_QA_ONLY: '1'
+      VITE_APOIS_PARTNER_VECTOR_MAP_ID: 1af3628136c58ef870ba9d1a
+      VITE_APOIS_PARTNER_CLOUD_STYLE_VERIFIED: 'true'
+      VITE_APOIS_DRIVER_NAVIGATION_PILOT: '0'
+      VITE_APOIS_PROFILE_MUNICIPALITY_HML: 'false'
+    steps:
+      - name: Confirm dedicated read-only credential exists
+        env:
+          QA_READ: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+        run: |
+          set -euo pipefail
+          test -n "$QA_READ" || { echo 'READONLY_QA_SECRET_MISSING'; exit 1; }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: apoistecnologia-gif/apois-superapp
+          token: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+          ref: ad2a09d8ec9d80d5012db5a4c57b9561f77222a4
+          persist-credentials: false
+          path: migration
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: apoistecnologia-gif/apois-superapp
+          token: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+          ref: 3a5b96747a233103ac6d352fc802d051e4236ef2
+          persist-credentials: false
+          path: pinned-navigation-lab
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: apoistecnologia-gif/apois-superapp
+          token: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+          ref: 328172f7a14101300de6adba8159436899c2ddd9
+          persist-credentials: false
+          path: official-qa307
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: apoistecnologia-gif/movvi-go-connect
+          ref: 064419827a87c19991dab47d424b02a6c24a577d
+          persist-credentials: false
+          path: transport
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+      - name: Retrieve allowlisted private inputs through read-only REST
+        env:
+          QA_READ: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B - <<'PY'
+          import base64, hashlib, json, os, pathlib, sys, urllib.request, urllib.error
+          repo = 'apoistecnologia-gif/apois-build-center'
+          pin = 'c93a8349a2be652d5af9457dacc23e60e2d492e2'
+          files = {
+              'stage-private-build-input-bundle.candidate.py':'f75dde41a40be3725df0b01ffdfbdd775689bc2c',
+              'stage-verified-partner-inputs.py':'b8424361e7bf9585e24835ce62774920c98edfe2',
+              'driver-no-google-maps-key-bho218.candidate.mjs':'30b96bf37fd3aaab7c0094ef5ceece71a34ff756',
+              'stage-driver-no-maps-qa-bho219.candidate.py':'69a070b5ad78fe1492b91f867fed6822ad52dd60',
+              'source-lock.json':'d35c7a60e22de1b475bef7795ec1ff9e60e485fb',
+              'verify-source-provenance.py':'18c0896d62377122798c1b27cc7d3602988e3170',
+              'verify-authenticated-inputs.py':'cfd3a9ef5299a956e243a47367cb5476f9cdac10',
+              'prepare-driver-video-20261207.candidate.mjs':'b21cc5f9875862dac331ccd2440fd42a8887ffdd',
+              'apply-driver-video-20261207.candidate.mjs':'c9737e8972d90c56a9cf86891fa46d8d5c530368',
+              'driver-offer-map.candidate.mjs':'299b232f39bd91ad51dc3fd156c4454529ab013c',
+              'driver-app15-lock.candidate.mjs':'7daed70e161ccffd407f732abbbe5aa5131805bc',
+              'verify-tanstack-security.mjs':'0958af233ecf1fe3097dc7cff19fa467c0ff3168',
+          }
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          def get(path, label):
+              req = urllib.request.Request('https://api.github.com/repos/'+repo+path,headers={'Authorization':'Bearer '+os.environ['QA_READ'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'})
+              try:
+                  with opener.open(req, timeout=30) as res:
+                      raw = res.read(2*1024*1024+1)
+                      if len(raw)>2*1024*1024: raise ValueError()
+                      data=json.loads(raw)
+                  print('READ_'+label+'_HTTP_200',flush=True)
+                  return data
+              except urllib.error.HTTPError as e:
+                  print('READ_'+label+'_HTTP_'+str(e.code),flush=True)
+              except Exception:
+                  print('READ_'+label+'_FAILED',flush=True)
+              return None
+          meta=get('','METADATA')
+          content=get('/contents/scripts/source-lock.json?ref='+pin,'CONTENTS')
+          if not meta or meta.get('full_name')!=repo or not meta.get('private') or not content:
+              sys.exit(1)
+          staged={}
+          for name,sha in files.items():
+              item=content if name=='source-lock.json' else get('/contents/scripts/'+name+'?ref='+pin,'PINNED_FILE')
+              if not item or item.get('type')!='file' or item.get('encoding')!='base64' or item.get('sha')!=sha:
+                  sys.exit('PINNED_FILE_REJECTED')
+              try:
+                  raw=base64.b64decode(''.join(item['content'].split()),validate=True)
+                  actual=hashlib.sha1(('blob '+str(len(raw))).encode()+b'\x00'+raw).hexdigest()
+                  if actual!=sha or len(raw)!=item.get('size') or len(raw)>1024*1024: raise ValueError()
+              except Exception:
+                  sys.exit('PINNED_BLOB_REJECTED')
+              staged[name]=raw
+          dest=pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'build-center'/'scripts'
+          dest.mkdir(mode=0o700,parents=True,exist_ok=False)
+          for name,raw in staged.items():
+              with (dest/name).open('xb') as out: out.write(raw)
+          print('PINNED_PRIVATE_FILES_OK')
+          PY
+          python3 -B build-center/scripts/stage-driver-no-maps-qa-bho219.candidate.py
+      - name: Compose Motorista and verify web source in ephemeral runner
+        run: |
+          set -euo pipefail
+          umask 077
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          stage="$RUNNER_TEMP/apois-qa307-official"
+          phase=source
+          checked() {
+            if "$@" >>"$log" 2>&1; then return 0; fi
+            printf 'SOURCE_QA_FAILED_PHASE_%s\n' "$phase"
+            if [ "$phase" = compose ]; then
+              # Expose only known TypeScript diagnostic numbers, never source text.
+              grep -oE 'error TS[0-9]{4,5}' "$log" | sort | uniq -c | head -25 || true
+            fi
+            exit 1
+          }
+          checked git -C official-qa307 submodule sync --recursive
+          checked env GIT_TERMINAL_PROMPT=0 git -C official-qa307 submodule update --init --recursive
+          phase=provenance
+          checked python3 -B build-center/scripts/verify-source-provenance.py --role driver --baseline "$GITHUB_WORKSPACE/official-qa307" --migration "$GITHUB_WORKSPACE/migration" --transport "$GITHUB_WORKSPACE/transport" --auxiliary "$GITHUB_WORKSPACE/pinned-navigation-lab"
+          checked mv official-qa307 "$stage"
+          phase=network-fence
+          for host in tbbzkrfupmqdywnzgnms.supabase.co ptgkwyyolrdgnqketkjj.supabase.co cartografia-hml.apoisbrasil.com.br maps.googleapis.com routes.googleapis.com places.googleapis.com; do
+            printf '127.0.0.1 %s\n::1 %s\n' "$host" "$host" | sudo tee -a /etc/hosts >/dev/null
+          done
+          phase=generator
+          checked node migration/scripts/hml-navigation/prepare-qa307-official-web.mjs "$stage" "$GITHUB_WORKSPACE/pinned-navigation-lab/labs/apois-navigation" "$GITHUB_WORKSPACE/migration" "$GITHUB_WORKSPACE/transport"
+          checked node "$GITHUB_WORKSPACE/build-center/scripts/prepare-driver-video-20261207.candidate.mjs" "$stage" --source-qa-pinned
+          checked node --check "$GITHUB_WORKSPACE/build-center/scripts/driver-no-google-maps-key-bho218.candidate.mjs"
+          checked node "$GITHUB_WORKSPACE/build-center/scripts/driver-no-google-maps-key-bho218.candidate.mjs" "$stage"
+          cd "$stage"
+          phase=compose
+          checked bash -n .apois-qa307-vps-web.sh
+          checked bash .apois-qa307-vps-web.sh
+          test ! -d .work/partner-entregador/dist
+          test ! -d .work/partner-entregador/.output
+          test -z "$(find .work -name '*.apk' -print -quit)"
+          phase=no-maps-contract
+          root=.work/partner-motorista
+          grep -Fxq 'VITE_GOOGLE_MAPS_API_KEY=' "$root/.env.mobile.local"
+          grep -Fxq 'VITE_APOIS_GOOGLE_MAPS_BROWSER_KEY=' "$root/.env.mobile.local"
+          grep -Fq 'RegionalMapSurface' "$root/src/routes/motorista.app.tsx"
+          ! grep -Eq 'google\.maps|<MovviMap|@react-google-maps/api' "$root/src/routes/motorista.app.tsx"
+          grep -Fq 'computeRegionalDriverPreview' "$root/src/routes/motorista.app.tsx"
+          grep -Fq 'navigationProfile' "$root/src/routes/motorista.app.tsx"
+          grep -Fq 'valhalla' "$root/src/lib/hml-regional-route-client.ts"
+          grep -R -Fq 'data-apois-regional-provider' "$root/dist/client/assets"
+          grep -R -Fq 'cartografia-hml.apoisbrasil.com.br' "$root/dist/client/assets"
+          grep -R -Fq 'Continuar com Google' "$root/dist/client/assets"
+          if grep -R -Eq 'AIza[0-9A-Za-z_-]{35}' "$root/dist/client/assets"; then
+            echo BHO219_UNEXPECTED_GOOGLE_KEY_SHAPE_IN_WEB_BUNDLE
+            exit 1
+          fi
+          echo BHO219_WEB_COMPOSITION_NO_MAPS_KEY_OK_NOT_RUNTIME_OR_RELEASE
+      - name: Remove all private inputs and generated files
+        if: ${{ always() }}
+        run: |
+          rm -rf -- "$GITHUB_WORKSPACE/build-center" "$GITHUB_WORKSPACE/migration" "$GITHUB_WORKSPACE/pinned-navigation-lab" "$GITHUB_WORKSPACE/official-qa307" "$GITHUB_WORKSPACE/transport" "$RUNNER_TEMP/app15-bho93" "$RUNNER_TEMP/app15-seed" "$RUNNER_TEMP/apois-vale-runtime-assets" "$RUNNER_TEMP/apois-qa307-official" "$RUNNER_TEMP/partner-original-private" "$RUNNER_TEMP/qa307-web-tools" "$RUNNER_TEMP/qa307-confirmed-tools"
