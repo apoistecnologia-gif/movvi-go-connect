@@ -1,0 +1,52 @@
+name: Motorista - authenticated source access preflight
+on:
+  push:
+    branches: [qa/apois-driver-android-emission-20261208]
+    paths: [.github/workflows/driver-source-access-bho207.yml]
+permissions: {}
+jobs:
+  access:
+    if: ${{ github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.event.repository.id == 1313860462 && github.event.repository.private == false && github.ref == 'refs/heads/qa/apois-driver-android-emission-20261208' }}
+    runs-on: ubuntu-latest
+    environment: apois-driver-build
+    timeout-minutes: 4
+    steps:
+      - name: Verify only the authorized private source metadata
+        env:
+          SOURCE_READ: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json, os, urllib.request, urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          token = os.environ.get("SOURCE_READ", "")
+          if not token:
+              raise SystemExit("SOURCE_READ_NOT_CONFIGURED")
+          opener = urllib.request.build_opener(NoRedirect())
+          def get(path, label):
+              req = urllib.request.Request("https://api.github.com/repos/apoistecnologia-gif/" + path, headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version":"2022-11-28"})
+              try:
+                  with opener.open(req, timeout=20) as r:
+                      raw = r.read(2097153)
+                      if len(raw) > 2097152:
+                          raise ValueError()
+                      return json.loads(raw)
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(label + "_HTTP_" + str(e.code)) from None
+              except Exception:
+                  raise SystemExit(label + "_FAILED") from None
+          def need(ok, label):
+              if not ok:
+                  raise SystemExit(label + "_REJECTED")
+          for repo, expected in (("apois-build-center",1487144629), ("apois-superapp",1338599783)):
+              data = get(repo, "REPOSITORY")
+              need(data.get("id") == expected and data.get("private") is True and data.get("full_name") == "apoistecnologia-gif/" + repo, "REPOSITORY_IDENTITY")
+          lock = get("apois-build-center/contents/scripts/source-lock.json?ref=e2f20104714f80d4581078347a5e1c7f612287c1", "SOURCE_LOCK")
+          need(lock.get("sha") == "d35c7a60e22de1b475bef7795ec1ff9e60e485fb", "SOURCE_LOCK")
+          for sha, tree in (("ad2a09d8ec9d80d5012db5a4c57b9561f77222a4","ddd68310f8d0b33eeda0d40d81e28f9be55f3c58"),("328172f7a14101300de6adba8159436899c2ddd9","db66cc4ffa64a93ab8e65da0ea17fa595f29e65a"),("3a5b96747a233103ac6d352fc802d051e4236ef2","68cda9d0faa6bfd624a263ecdad3633a82ab577f")):
+              data = get("apois-superapp/git/commits/" + sha, "PINNED_COMMIT")
+              need(data.get("sha") == sha and data.get("tree",{}).get("sha") == tree, "PINNED_COMMIT")
+          print("BHO207_AUTHENTICATED_SOURCE_ACCESS_OK_NO_BUILD_NO_RELEASE")
+          PY
