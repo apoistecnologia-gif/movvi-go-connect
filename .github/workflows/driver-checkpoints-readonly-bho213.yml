@@ -1,0 +1,41 @@
+name: Motorista - immutable R1 R2 readback
+on:
+  push:
+    branches: [qa/apois-driver-android-emission-20261208]
+    paths: [.github/workflows/driver-checkpoints-readonly-bho213.yml]
+permissions: {}
+jobs:
+  readback:
+    if: ${{ github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.event.repository.id == 1313860462 && github.event.repository.private == false && github.ref == 'refs/heads/qa/apois-driver-android-emission-20261208' }}
+    environment: apois-driver-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify immutable private checkpoint bytes
+        env:
+          QA_READ: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          export VERIFY_FILE="$work/verify.py"
+          python3 -B - <<'PY'
+          import os,json,base64,hashlib,urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          try:
+              req=urllib.request.Request("https://api.github.com/repos/apoistecnologia-gif/apois-build-center/contents/scripts/verify-immutable-driver-r1-r2-bho213.py?ref=ac4915c622eef7f50e5282369f625b22f9347252",headers={"Authorization":"Bearer "+os.environ["QA_READ"],"Accept":"application/vnd.github+json"})
+              with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as res:
+                  item=json.loads(res.read(1048577))
+              raw=base64.b64decode("".join(item["content"].split()),validate=True)
+              expected="7ab1a8a6ceac155fb814c27b150ecf398653c8a3"
+              assert item["sha"]==expected and hashlib.sha1(("blob "+str(len(raw))).encode()+b"\x00"+raw).hexdigest()==expected
+              with open(os.environ["VERIFY_FILE"],"xb") as out:
+                  out.write(raw)
+          except Exception:
+              raise SystemExit("BHO213_PINNED_VERIFIER_REJECTED") from None
+          print("BHO213_PINNED_VERIFIER_OK")
+          PY
+          python3 -B "$VERIFY_FILE"
