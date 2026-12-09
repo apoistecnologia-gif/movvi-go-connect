@@ -1,0 +1,75 @@
+name: BHO233 synthetic signed APK delivery
+# Disposable fixture only. No commercial source, environment, secrets or versions.
+on:
+  push:
+    branches: [qa/apois-driver-android-emission-20261208]
+    paths: [.github/workflows/driver-apk-delivery-fixture-bho233.yml]
+permissions:
+  contents: read
+concurrency:
+  group: apois-public-driver-source-qa
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: ${{ github.event.repository.private == false && github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.event.repository.id == 1313860462 && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create minimal Android fixture and verify disposable signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d "$RUNNER_TEMP/bho233-keys.XXXXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          cd "$root"
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
+          tools="$sdk/build-tools/36.0.0"
+          test -x "$tools/aapt"
+          test -x "$tools/apksigner"
+          test -x "$tools/zipalign"
+          test -f "$sdk/platforms/android-36/android.jar"
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="br.com.apois.fixture.delivery" android:versionCode="1" android:versionName="0.0.0-fixture">
+            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36"/>
+            <application android:label="APOIS Fixture - not for use" android:hasCode="false"/>
+          </manifest>
+          EOF
+          "$tools/aapt" package -f -M AndroidManifest.xml -I "$sdk/platforms/android-36/android.jar" -F unsigned.apk
+          unzip -tq unsigned.apk
+          if "$tools/apksigner" verify unsigned.apk >/dev/null 2>&1; then echo UNEXPECTED_SIGNATURE; exit 1; fi
+          "$tools/zipalign" -P 16 -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore fixture.p12 -storetype PKCS12 -storepass fixture-only -keypass fixture-only -alias synthetic -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable BHO233 Fixture' >/dev/null 2>&1
+          keytool -exportcert -keystore fixture.p12 -storepass fixture-only -alias synthetic -file fixture.der >/dev/null 2>&1
+          cert=$(sha256sum fixture.der | cut -d' ' -f1)
+          "$tools/apksigner" sign --ks fixture.p12 --ks-pass pass:fixture-only --ks-key-alias synthetic --out signed.apk aligned.apk
+          "$tools/apksigner" verify --verbose --print-certs signed.apk > verify.txt
+          grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' verify.txt
+          grep -Fxq 'Number of signers: 1' verify.txt
+          grep -Fxq "Signer #1 certificate SHA-256 digest: $cert" verify.txt
+          "$tools/zipalign" -c -P 16 4 signed.apk
+          "$tools/aapt" dump badging signed.apk | grep -F "package: name='br.com.apois.fixture.delivery' versionCode='1' versionName='0.0.0-fixture'"
+          unzip -tq signed.apk
+          out="$RUNNER_TEMP/bho233-fixture-delivery"
+          mkdir -m 700 "$out"
+          cp signed.apk "$out/APOIS-FIXTURE-NAO-INSTALAR.apk"
+          cd "$out"
+          sha256sum APOIS-FIXTURE-NAO-INSTALAR.apk > SHA256SUMS
+          printf 'scope=synthetic-only\npackage=br.com.apois.fixture.delivery\nversion_code=1\ncertificate_sha256=%s\nrun=%s\ncommit=%s\n' "$cert" "$GITHUB_RUN_ID" "$GITHUB_SHA" > receipt.txt
+          cat SHA256SUMS
+          echo BHO233_SYNTHETIC_SIGNED_APK_VERIFIED
+      - name: Publish only disposable fixture for download roundtrip
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bho233-synthetic-apk-delivery
+          path: |
+            ${{ runner.temp }}/bho233-fixture-delivery/APOIS-FIXTURE-NAO-INSTALAR.apk
+            ${{ runner.temp }}/bho233-fixture-delivery/SHA256SUMS
+            ${{ runner.temp }}/bho233-fixture-delivery/receipt.txt
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Clean disposable fixture
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/bho233-fixture-delivery"
