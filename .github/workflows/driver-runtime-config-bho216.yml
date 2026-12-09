@@ -1,0 +1,46 @@
+name: Motorista - required client runtime configuration
+on:
+  push:
+    branches: [qa/apois-driver-android-emission-20261208]
+    paths: [.github/workflows/driver-runtime-config-bho216.yml]
+permissions: {}
+jobs:
+  client-config:
+    if: ${{ github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.event.repository.id == 1313860462 && github.event.repository.private == false && github.ref == 'refs/heads/qa/apois-driver-android-emission-20261208' }}
+    environment: apois-driver-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check only existing Android client configuration
+        env:
+          CORRIDAS_VITE_SUPABASE_URL: ${{ secrets.CORRIDAS_VITE_SUPABASE_URL }}
+          CORRIDAS_VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.CORRIDAS_VITE_SUPABASE_PUBLISHABLE_KEY }}
+          CORRIDAS_WEB_MAPS_API_KEY: ${{ secrets.CORRIDAS_WEB_MAPS_API_KEY }}
+          FIREBASE_PARTNER_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.FIREBASE_PARTNER_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          python3 -B - <<'PY'
+          import os,json,base64,re
+          checks={}
+          checks["CORRIDAS_VITE_SUPABASE_URL"]=lambda v:v=="https://tbbzkrfupmqdywnzgnms.supabase.co"
+          checks["CORRIDAS_VITE_SUPABASE_PUBLISHABLE_KEY"]=lambda v:v.startswith("sb_publishable_") and len(v)>25 and "OFFLINE" not in v.upper()
+          checks["CORRIDAS_WEB_MAPS_API_KEY"]=lambda v:v.startswith("AIza") and len(v)>25
+          def firebase(v):
+              d=json.loads(v if v.lstrip().startswith("{") else base64.b64decode("".join(v.split()),validate=True))
+              p=d["project_info"]
+              if not (re.fullmatch(r"[a-z][a-z0-9-]{4,62}",p["project_id"]) and "offline-qa" not in p["project_id"] and str(p["project_number"]).isdigit() and int(p["project_number"])>0):
+                  return False
+              clients=[c for c in d["client"] if c.get("client_info",{}).get("android_client_info",{}).get("package_name")=="br.com.apois.parceiro"]
+              return len(clients)==1 and bool(clients[0]["client_info"]["mobilesdk_app_id"]) and bool(clients[0]["api_key"]) and all(k.get("current_key") for k in clients[0]["api_key"])
+          checks["FIREBASE_PARTNER_GOOGLE_SERVICES_JSON_BASE64"]=firebase
+          ok=True
+          for name,check in checks.items():
+              value=os.environ.get(name,"")
+              try:
+                  status="PRESENT_VALID_SHAPE" if value and check(value) else ("MISSING" if not value else "INVALID_SHAPE")
+              except Exception:
+                  status="INVALID_SHAPE"
+              print("BHO216_CONFIG",name,status,flush=True)
+              ok=ok and status=="PRESENT_VALID_SHAPE"
+          print("BHO216_RUNTIME_CONFIG_READY" if ok else "BHO216_RUNTIME_CONFIG_REQUIRED_NO_BUILD",flush=True)
+          raise SystemExit(0 if ok else 1)
+          PY
