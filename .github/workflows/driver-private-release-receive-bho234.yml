@@ -1,0 +1,100 @@
+name: BHO234 one-time encrypted APK retrieval
+# Public runner; private immutable source; no APK bytes, write token, signing key or URL in public output.
+on:
+  push:
+    branches: [qa/apois-driver-android-emission-20261208]
+    paths: [.github/workflows/driver-private-release-receive-bho234.yml]
+permissions:
+  contents: read
+jobs:
+  retrieve:
+    if: ${{ github.event.repository.private == false && github.repository == 'apoistecnologia-gif/movvi-go-connect' && github.event.repository.id == 1313860462 && github.run_attempt == 1 }}
+    environment: apois-driver-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Authorize exact immutable asset and encrypt one-time delivery metadata
+        env:
+          QA_READ: ${{ secrets.APOIS_DRIVER_SOURCE_READONLY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          cd "$root"
+          cat > recipient.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIENTCCAp2gAwIBAgIUf7nCLDxbpkwLUB5Zd8Fn+Gll2egwDQYJKoZIhvcNAQEL
+          BQAwKjEoMCYGA1UEAwwfQVBPSVMgZXBoZW1lcmFsIGRlbGl2ZXJ5IEJITzIzNDAe
+          Fw0yNjEyMDkxMDE5MjhaFw0yNjEyMTAxMDE5MjhaMCoxKDAmBgNVBAMMH0FQT0lT
+          IGVwaGVtZXJhbCBkZWxpdmVyeSBCSE8yMzQwggGiMA0GCSqGSIb3DQEBAQUAA4IB
+          jwAwggGKAoIBgQC5RIk9rZLiW0WtrJBnqf3DP6oK+SkA4AxlsaXrk5otl2VibMp9
+          bxKOAyOWYh4Ums8DEnbQKdX4cyZq+YABJPA23KIoctduR5cUfDmYQJrlBG5LEHYf
+          S+Ic95vY63CarDkHJdiT0yHPamSFWnZikYWm7pOfy3CrMFmogzdWoY875kb6+Aum
+          Pqs/NWBxGoN1Wsd8ovJcaYi0TGwy8vdEotKjmxhJ7ILCuHBI9e3GqyuwNB+UTgQa
+          tQOHGp0I1HYTW6wKRaVkTXFvbrtYAAGCYaQIEhNbtOFI922Ho6/4oNYFuvl7eyj0
+          /fNQVkANWZ8C+vEMpovKDLlmsdxF7fl3/rtIF5PMgn2F1qgrpKs5sWv2Xx8M7X32
+          Z0pZyxT9XgC2auoyoTftvAOkPO8r+JsBnLsCC9B0GkWDALdqqXwOQPaFu/vF5/N7
+          4OzG3CjPQZ+YHR8DNa8KbipWkS3Zk8S/Fgt4bEVkD4Yo7BcX3rJg1+cGmx31zjEM
+          j8OE5t+ttROEXtkCAwEAAaNTMFEwHQYDVR0OBBYEFJKEJsfwkn+a/b7EBd2LPkJO
+          99fTMB8GA1UdIwQYMBaAFJKEJsfwkn+a/b7EBd2LPkJO99fTMA8GA1UdEwEB/wQF
+          MAMBAf8wDQYJKoZIhvcNAQELBQADggGBAC5sYpK5djgUiMeZ91dvnwqN4Sd5Dyk6
+          X4dY+2LTdvjKEiIb1d9t1PyQ691gDD6W7uni/KZZl4m9NDXEVmERxp6lWogAvBbA
+          FjnJdTY+DjigftEo6/naG6PhYINdtVXaAG1EBV5O2wzgUEqAxRfji/d6VAHC18pq
+          EwIUhOAXIDp6jTuuKZvt4a4eafX8hsh3aXUnsmfvznVPXQwUco7eTgbV3JZfiXbP
+          W8ArX+vZ4D9oTmVZaNPf4CNRG19uA2M7NmoG9X+150pV4ezd/8qWrhDC437L4NVa
+          2EQMiQZ6xUGRd67biZ3unSnXmdMfgUMQHroi4hBCbrEGBPp+lBFiNvUBsdATGmxJ
+          fdeowLkTwQByMooj4O/AM6XJsdp4GmMpTHvWeKt/wNXCQ65K+lcVxkkQ9nh9b6T+
+          66V7C/eyT84NbTTDMG4vPfxE0MoqZygjT9t+o/UA/yF+wu0k4FW+4SMHf20TJbyr
+          NOAAQYlsWld8HblZih/iq6Cm31cTcAbxEw==
+          -----END CERTIFICATE-----
+          CERT
+          test "$(openssl x509 -in recipient.pem -outform DER | sha256sum | cut -d' ' -f1)" = 6cbf78f6a2846071984e22664299df51eb231772c4f2ee2a70a248a2910a555e
+          python3 -B - <<'PY'
+          import os,json,urllib.request,urllib.error,urllib.parse,pathlib
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          base='https://api.github.com/repos/apoistecnologia-gif/apois-build-center'
+          token=os.environ['QA_READ']
+          assert token
+          def request(path,accept):
+              req=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+token,'Accept':accept,'X-GitHub-Api-Version':'2022-11-28','User-Agent':'APOIS-ReadOnly-Delivery'})
+              return opener.open(req,timeout=25)
+          def meta(path):
+              with request(path,'application/vnd.github+json') as r:
+                  return json.load(r)
+          try:
+              m=meta('')
+              assert m['id']==1487144629 and m['private'] is True
+              r=meta('/releases/474670993')
+              assert r['immutable'] is True and r['draft'] is False and r['prerelease'] is True and r['tag_name']=='apois-driver-hml-apk-14032'
+              assert len(r['assets'])==1
+              a=r['assets'][0]
+              assert a['id']==853656078 and a['name']=='APOIS-Motorista-14032.apk' and a['size']==98024261 and a['digest']=='sha256:0e34942bb4dc40d1dc640c95a56f97d6e380c3814fe86d0f69d878e174ea3412' and a['state']=='uploaded'
+              try:
+                  with request('/releases/assets/853656078','application/octet-stream') as res:
+                      raise SystemExit('REDIRECT_REQUIRED_NO_BODY_READ')
+              except urllib.error.HTTPError as e:
+                  if e.code!=302: raise SystemExit('ASSET_HTTP_'+str(e.code))
+                  url=e.headers.get('Location','')
+              p=urllib.parse.urlsplit(url)
+              assert p.scheme=='https' and p.hostname in ('release-assets.githubusercontent.com','objects.githubusercontent.com','github-production-release-asset-2e65be.s3.amazonaws.com') and p.port is None and p.username is None and p.password is None and p.query and not p.fragment
+              pathlib.Path('delivery.json').write_text(json.dumps({'url':url,'asset':a['id'],'size':a['size'],'digest':a['digest'],'name':a['name']},separators=(',',':')))
+          except SystemExit: raise
+          except Exception: raise SystemExit('PRIVATE_ASSET_AUTHORIZATION_FAILED')
+          PY
+          mkdir -m 700 "$RUNNER_TEMP/bho234-delivery"
+          openssl cms -encrypt -binary -aes-256-gcm -in delivery.json -outform DER -out "$RUNNER_TEMP/bho234-delivery/delivery.cms" recipient.pem
+          echo BHO234_ENCRYPTED_ASSET_AUTHORIZATION_READY
+      - name: Publish only encrypted one-time handoff
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bho234-encrypted-delivery
+          path: ${{ runner.temp }}/bho234-delivery/delivery.cms
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove temporary ciphertext
+        if: ${{ always() }}
+        run: rm -rf -- "$RUNNER_TEMP/bho234-delivery"
